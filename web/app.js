@@ -817,7 +817,7 @@ if (window.__TAURI__.event?.listen) {
   await window.__TAURI__.event.listen("pack-progress", ({payload}) => {
     clearTimeout(packTimer);
     renderPack(lastPack=payload);
-    if (payload.stage === "ready") packTimer=setTimeout(()=>{
+    if (["ready","modelsReady"].includes(payload.stage)) packTimer=setTimeout(()=>{
       lastPack=null;
       $("packHeader").hidden=true;
     },6000);

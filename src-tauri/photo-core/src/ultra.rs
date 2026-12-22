@@ -3,6 +3,8 @@ use ort::{ep, session::Session, value::Tensor};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path, sync::OnceLock};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub const FACE_HASH: &str = "34CD7E60AEFF28744C657DE7A3DC64E872D506741DE66987F3426F2B79F88017";
+pub const LANDMARK_HASH: &str = "8BBB907FAEBA5F2AC14C4ED4F9D64CD061C3EEA3C1EE12B19E1780FCF4451425";
 pub struct Detector {
     session: Session,
     landmark: Option<Session>,
@@ -16,15 +18,21 @@ fn verified(dir: &Path, name: &str, hash: &str) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
+pub static MODEL_CACHE: OnceLock<std::path::PathBuf> = OnceLock::new();
+fn weight(dir: &Path, name: &str, hash: &str) -> Result<Vec<u8>> {
+    if let Some(cache) = MODEL_CACHE.get() {
+        let key = hash.to_ascii_lowercase();
+        if let Ok(data) = verified(cache, &key, hash) {
+            return Ok(data);
+        }
+    }
+    verified(dir, name, hash)
+}
 impl Detector {
     pub fn new(dir: &Path, gpu: bool, profile: bool) -> Result<Self> {
         static READY: OnceLock<std::result::Result<ort::environment::Environment, String>> =
             OnceLock::new();
-        let model = verified(
-            dir,
-            "face.onnx",
-            "34CD7E60AEFF28744C657DE7A3DC64E872D506741DE66987F3426F2B79F88017",
-        )?;
+        let model = weight(dir, "face.onnx", FACE_HASH)?;
         let env = READY
             .get_or_init(|| init(dir).map_err(|e| e.to_string()))
             .as_ref()
@@ -43,12 +51,12 @@ impl Detector {
             b = b.with_profiling(dir.join(if gpu { "gpu" } else { "cpu" }))?;
         }
         let session = b.commit_from_memory(&model)?;
-        let landmark = if dir.join("landmark.onnx").is_file() {
-            let bytes = verified(
-                dir,
-                "landmark.onnx",
-                "8BBB907FAEBA5F2AC14C4ED4F9D64CD061C3EEA3C1EE12B19E1780FCF4451425",
-            )?;
+        let landmark = if dir.join("landmark.onnx").is_file()
+            || MODEL_CACHE
+                .get()
+                .is_some_and(|p| p.join(LANDMARK_HASH.to_ascii_lowercase()).is_file())
+        {
+            let bytes = weight(dir, "landmark.onnx", LANDMARK_HASH)?;
             if profile {
                 b = b.with_profiling(dir.join(if gpu { "points_gpu" } else { "points_cpu" }))?;
             }
@@ -124,7 +132,11 @@ impl Detector {
 }
 pub static RUNTIME_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
 fn init(dir: &Path) -> Result<ort::environment::Environment> {
-    let dir=RUNTIME_DIR.get().map(|p|p.as_path()).unwrap_or(dir);
+    let dir = RUNTIME_DIR.get().map(|p| p.as_path()).unwrap_or(dir);
+    verify_runtime(dir)?;
+    Ok(ort::init_from(dir.join("onnxruntime.dll"))?.build()?)
+}
+pub fn verify_runtime(dir: &Path) -> Result<()> {
     verified(
         dir,
         "onnxruntime.dll",
@@ -140,7 +152,7 @@ fn init(dir: &Path) -> Result<ort::environment::Environment> {
         "onnxruntime_providers_shared.dll",
         "0C97B41D3C76F5CCC00C79D7AFC4A2BD654544F78CE8BC1D6739FF71059E5843",
     )?;
-    Ok(ort::init_from(dir.join("onnxruntime.dll"))?.build()?)
+    Ok(())
 }
 
 // DirectML device 0 uses DXGI enumeration order.

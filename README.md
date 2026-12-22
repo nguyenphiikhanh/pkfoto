@@ -75,3 +75,9 @@ $bench = './src-tauri/photo-core/target/release/examples/face.exe'
 Bản dev đọc artifacts/ai, bản release đọc thư mục ai bên cạnh exe. Bộ cài chưa tự tải gói này. Rust kiểm tra SHA-256 trước khi nạp. Nút Tự chọn khuôn mặt ưu tiên DirectML thiết bị 0, thử lại bằng ONNX CPU nếu DirectML lỗi và dùng thuật toán cũ khi thiếu gói hoặc không thể chạy ONNX. Phiên dùng chung được giải phóng khi vô hiệu hóa GPU hoặc thoát. Bảng phần cứng chưa thống kê phiên này. Không cần cài Python. Xem docs/performance.md để biết phạm vi phép đo.
 
 Chạy lại scripts/prepare-face.ps1 để bổ sung [PFLD v3](https://github.com/zhaoyk1986/pfld_106_face_landmarks) vào artifacts/ai/landmark.onnx. Benchmark cần cả hai model. Sau khi khởi tạo ứng dụng, Windows tải nền nếu ngân sách DXGI còn ít nhất 256 MiB. Kiểm tra mỗi 10 giây, thu hồi phiên khi rảnh 120 giây hoặc còn dưới 128 MiB. Nếu bấm sớm, thao tác nhận diện chờ phiên sẵn sàng. Chỉ căn mặt nạ cho mặt đầu tiên. Quyền phân phối model cần được xác minh trước phát hành.
+
+## Tài nguyên theo nhu cầu trên Windows debug
+
+- Sau khi build, chạy `./scripts/restart-download.ps1` để mở và đóng hai tiến trình thử. Cache và log nằm trong thư mục tạm pkfoto-qa-<UUID>. Khi manifest trực tuyến hợp lệ và gói mới cùng DLL đã xác minh, ứng dụng dọn hash và .part lỗi thời trong staging-packs cùng các file runtime đã biết trong runtime-<hash>. Bỏ qua dọn dẹp nếu dùng manifest dự phòng.
+- Chạy `node tests/model-stream.mjs` khi đã có model và DLL cục bộ. Test dùng Worker trên loopback với R2 mô phỏng.
+- Manifest có thể bổ sung models.face và models.landmark, mỗi mục có sha256 chữ thường và bytes như runtime. Chỉ đưa model được phép phân phối lên pkfoto/<sha256>.onnx trước khi cập nhật manifest. Các model được liệt kê sẽ tải được công khai. Hash phải khớp với ultra.rs. Khi chọn mặt, ứng dụng dùng lại file hợp lệ hoặc tải tuần tự các model thiếu. Manifest staging hiện chưa liệt kê model.
