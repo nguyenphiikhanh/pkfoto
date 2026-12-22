@@ -49,6 +49,17 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 - [ ] Hoàn thiện đăng nhập và dịch vụ đám mây tương ứng.
 - [ ] So sánh kết quả trên cùng bộ ảnh và quy trình thao tác với bản LK Magic chuẩn.
 
+## Hiệu năng AI và GPU trên Windows x64
+
+- [x] Ghi [đặc tả tải model, quản lý bộ nhớ và đo độ mượt](../.agent/ai-performance.md).
+- [ ] Nhận diện GPU, CPU và bộ nhớ khả dụng, chọn cấu hình theo từng tác vụ.
+- [ ] Tải và làm nóng model ở luồng nền, hợp nhất yêu cầu trùng, tái sử dụng phiên và bộ đệm GPU.
+- [ ] Giới hạn VRAM và RAM dùng chung, giảm truyền dữ liệu CPU–GPU, giải phóng model nhàn rỗi khi thiếu bộ nhớ.
+- [ ] Ưu tiên bản xem trước mới nhất khi kéo thanh chỉnh, chuyển ảnh và xuất hàng loạt.
+- [ ] Kiểm thử thiếu VRAM, mất GPU và chuyển sang CPU khi hỗ trợ, bảo toàn chỉnh sửa và hàng đợi.
+- [ ] Đo lần tải đầu, lần dùng lại, độ trễ p95, khung hình bị bỏ, bộ nhớ đỉnh và tốc độ xuất trên các nhóm phần cứng Windows.
+- [ ] Xác lập ngưỡng hiệu năng theo tính năng và cấu hình máy, đối chiếu chất lượng ảnh xuất và đo với LK Magic trên tác vụ tương đương.
+
 ## Bộ cài nhẹ và CDN R2
 
 - [x] Cấu hình tối ưu kích thước bản Rust release và tải WebView2 khi cần trên Windows.
