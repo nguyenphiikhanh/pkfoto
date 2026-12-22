@@ -10,6 +10,16 @@ use std::{
 const BASE: &str = "https://pkfoto-assets-staging.clf-api.workers.dev/pkfoto";
 use std::sync::OnceLock;
 use tauri::Emitter;
+pub fn enabled() -> bool {
+    cfg!(debug_assertions) || option_env!("PK_ASSET_ORIGIN").is_some()
+}
+fn origin() -> String {
+    #[cfg(test)]
+    if let Ok(port) = std::env::var("PK_TEST_LOOPBACK_PORT") {
+        return format!("http://127.0.0.1:{}/pkfoto", port.parse::<u16>().unwrap());
+    }
+    option_env!("PK_ASSET_ORIGIN").unwrap_or(BASE).to_owned()
+}
 const CACHE: &str = "staging-packs";
 pub static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 fn report(stage: &str, kind: &str, done: usize, total: usize, speed: f64) {
@@ -20,11 +30,25 @@ fn report(stage: &str, kind: &str, done: usize, total: usize, speed: f64) {
         );
     }
 }
+pub fn cache_root(default: PathBuf) -> PathBuf {
+    if !cfg!(debug_assertions) {
+        return default;
+    }
+    match std::env::var("PK_QA_RUN")
+        .ok()
+        .and_then(|s| uuid::Uuid::parse_str(&s).ok())
+    {
+        Some(id) => std::env::temp_dir().join(format!("pkfoto-qa-{id}")),
+        None => default,
+    }
+}
 type Pack = (String, usize);
 #[derive(Debug)]
 struct Manifest {
     colors: Pack,
     runtime: Pack,
+    live: bool,
+    models: std::collections::BTreeMap<String, Pack>,
 }
 fn parse(raw: &[u8]) -> Option<Manifest> {
     let v: serde_json::Value = serde_json::from_slice(raw).ok()?;
@@ -37,20 +61,36 @@ fn parse(raw: &[u8]) -> Option<Manifest> {
         (packs::valid_sha256_hex(hash) && (1..=limit).contains(&bytes))
             .then(|| (hash.to_owned(), bytes as usize))
     };
+    let mut models = std::collections::BTreeMap::new();
+    if let Some(entries) = v.get("models") {
+        for (id, item) in entries.as_object()? {
+            if !matches!(id.as_str(), "face" | "landmark") {
+                return None;
+            }
+            let hash = item["sha256"].as_str()?;
+            let bytes = item["bytes"].as_u64()?;
+            if !packs::valid_sha256_hex(hash) || !(1..=64 * 1024 * 1024).contains(&bytes) {
+                return None;
+            }
+            models.insert(id.clone(), (hash.to_owned(), bytes as usize));
+        }
+    }
     Some(Manifest {
+        models,
+        live: false,
         colors: pack("colors", 1048576)?,
         runtime: pack("runtime", 64 * 1024 * 1024)?,
     })
 }
 async fn remote() -> Option<Manifest> {
     let client = reqwest::Client::builder()
-        .https_only(true)
+        .https_only(!cfg!(test) || !origin().starts_with("http://127.0.0.1:"))
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
         .build()
         .ok()?;
     let mut r = client
-        .get(format!("{BASE}/manifest.json"))
+        .get(format!("{}/manifest.json", origin()))
         .send()
         .await
         .ok()?
@@ -63,7 +103,9 @@ async fn remote() -> Option<Manifest> {
         }
         data.extend_from_slice(&b);
     }
-    parse(&data)
+    let mut m = parse(&data)?;
+    m.live = true;
+    Some(m)
 }
 async fn manifest() -> &'static Manifest {
     static CURRENT: OnceLock<Manifest> = OnceLock::new();
@@ -107,14 +149,14 @@ async fn download(root: &Path, hash: &str, ext: &str, size: usize) -> Result<Vec
     };
     let mut offset = old.len();
     let client = reqwest::Client::builder()
-        .https_only(true)
+        .https_only(!cfg!(test) || !origin().starts_with("http://127.0.0.1:"))
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(if ext == "json" { 6 } else { 90 }))
         .connect_timeout(Duration::from_secs(8))
         .build()
         .map_err(err)?;
     let mut request = client
-        .get(format!("{BASE}/{hash}.{ext}"))
+        .get(format!("{}/{hash}.{ext}", origin()))
         .header("Accept-Encoding", "identity");
     if offset > 0 {
         request = request.header("Range", format!("bytes={offset}-"));
@@ -190,14 +232,22 @@ pub async fn colors(root: &Path) -> Result<String, String> {
     String::from_utf8(data).map_err(err)
 }
 pub async fn runtime(root: &Path) -> Result<PathBuf, String> {
-    let pack = &manifest().await.runtime;
+    let m = manifest().await;
+    let pack = &m.runtime;
     let data = fetch(root, pack, "zip").await?;
     let root = root.to_owned();
     let hash = pack.0.clone();
     report("installing", "zip", pack.1, pack.1, 0.);
-    tauri::async_runtime::spawn_blocking(move || install(&root, data, hash))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = install(&root, data, hash)?;
+        pk_photo_core::ultra::verify_runtime(&dir).map_err(err)?;
+        if let Err(e) = prune(&root, m) {
+            eprintln!("Deferred cache cleanup: {e}")
+        }
+        Ok(dir)
+    })
+    .await
+    .map_err(err)?
 }
 pub fn finished(ok: bool) {
     report(if ok { "ready" } else { "fallback" }, "zip", 0, 0, 0.)
@@ -207,16 +257,7 @@ fn install(root: &Path, data: Vec<u8>, hash: String) -> Result<PathBuf, String> 
     fs::create_dir_all(&dir).map_err(err)?;
     pk_photo_core::real_dir(&dir)?;
     let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(err)?;
-    for name in [
-        "DirectML.dll",
-        "onnxruntime.dll",
-        "onnxruntime_providers_shared.dll",
-        "LICENSE.txt",
-        "LICENSE-CODE.txt",
-        "ThirdPartyNotices.txt",
-        "ORT-LICENSE.txt",
-        "ORT-Notices.txt",
-    ] {
+    for name in RUNTIME_FILES {
         let mut entry = archive.by_name(name).map_err(err)?;
         if entry.size() > 24 * 1024 * 1024 {
             return Err("Oversized runtime entry".into());
@@ -237,7 +278,16 @@ fn install(root: &Path, data: Vec<u8>, hash: String) -> Result<PathBuf, String> 
     }
     Ok(dir)
 }
-
+const RUNTIME_FILES: [&str; 8] = [
+    "DirectML.dll",
+    "onnxruntime.dll",
+    "onnxruntime_providers_shared.dll",
+    "LICENSE.txt",
+    "LICENSE-CODE.txt",
+    "ThirdPartyNotices.txt",
+    "ORT-LICENSE.txt",
+    "ORT-Notices.txt",
+];
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,4 +365,189 @@ mod tests {
             );
         });
     }
+}
+
+fn prune(root: &Path, m: &Manifest) -> Result<(), String> {
+    if !m.live {
+        return Ok(());
+    }
+    pk_photo_core::real_dir(root)?;
+    for (hash, size) in [&m.colors, &m.runtime] {
+        if packs::try_read_cached_pack(root, CACHE, hash, *size)
+            .map_err(err)?
+            .is_none()
+        {
+            return Ok(());
+        }
+    }
+    let current = root.join(format!("runtime-{}", m.runtime.0));
+    pk_photo_core::real_dir(&current)?;
+    if !RUNTIME_FILES
+        .iter()
+        .all(|name| current.join(name).is_file())
+    {
+        return Ok(());
+    }
+    let cache = root.join(CACHE);
+    pk_photo_core::real_dir(&cache)?;
+    let mut active = vec![&m.colors.0, &m.runtime.0];
+    active.extend(m.models.values().map(|p| &p.0));
+    for item in fs::read_dir(&cache).map_err(err)? {
+        let item = item.map_err(err)?;
+        let name = item.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let hash = name.strip_suffix(".part").unwrap_or(name);
+        if packs::valid_sha256_hex(hash)
+            && !active.iter().any(|x| x.as_str() == hash)
+            && plain(&item.path())
+        {
+            fs::remove_file(item.path()).map_err(err)?;
+        }
+    }
+    for item in fs::read_dir(root).map_err(err)? {
+        let dir = item.map_err(err)?.path();
+        if dir == current
+            || !dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_prefix("runtime-"))
+                .is_some_and(packs::valid_sha256_hex)
+            || pk_photo_core::real_dir(&dir).is_err()
+        {
+            continue;
+        }
+        for name in RUNTIME_FILES {
+            let path = dir.join(name);
+            if plain(&path) {
+                fs::remove_file(path).map_err(err)?;
+            }
+        }
+        if fs::read_dir(&dir).map_err(err)?.next().is_none() {
+            fs::remove_dir(dir).map_err(err)?;
+        }
+    }
+    Ok(())
+}
+fn plain(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    path.symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0)
+}
+
+pub async fn portrait_models(root: &Path, local: &Path) -> Result<bool, String> {
+    use pk_photo_core::ultra::{FACE_HASH, LANDMARK_HASH, MODEL_CACHE};
+    static LOCK: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+    let _guard = LOCK.lock().await;
+    if MODEL_CACHE.get().is_some() {
+        return Ok(false);
+    }
+    let m = manifest().await;
+    use futures_util::{StreamExt, TryStreamExt, stream};
+    let mut jobs = Vec::new();
+    for (id, pin) in [("face", FACE_HASH), ("landmark", LANDMARK_HASH)] {
+        let Some(pack) = m.models.get(id) else {
+            continue;
+        };
+        if !pack.0.eq_ignore_ascii_case(pin) {
+            return Err(format!("Unsupported model {id}"));
+        }
+        let file = local.join(format!("{id}.onnx"));
+        if file.metadata().is_ok_and(|f| f.len() == pack.1 as u64)
+            && fs::read(file).is_ok_and(|b| packs::sha256_hex(&b) == pack.0)
+        {
+            continue;
+        }
+        jobs.push(pack.clone());
+    }
+    let updated = !jobs.is_empty();
+    stream::iter(jobs)
+        .map(|pack| async move { fetch(root, &pack, "onnx").await.map(|_| ()) })
+        .buffer_unordered(2)
+        .try_collect::<Vec<_>>()
+        .await?;
+    if updated {
+        let _ = MODEL_CACHE.set(root.join(CACHE));
+        report("modelsReady", "onnx", 0, 0, 0.);
+    }
+    Ok(updated)
+}
+
+#[test]
+#[ignore = "run via node tests/model-stream.mjs with local models"]
+fn local_model_stream() {
+    use pk_photo_core::ultra::{Detector, RUNTIME_DIR};
+    assert_ne!(origin(), BASE);
+    tauri::async_runtime::block_on(async {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let local = root.join("empty");
+        assert_eq!(manifest().await.models.len(), 2);
+        assert!(!root.join(CACHE).exists());
+        let a = portrait_models(root, &local).await;
+        let b = portrait_models(root, &local).await;
+        assert!(a.unwrap());
+        assert!(!b.unwrap());
+        assert_eq!(fs::read_dir(root.join(CACHE)).unwrap().count(), 2);
+        RUNTIME_DIR
+            .set(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .join("artifacts/ai"),
+            )
+            .unwrap();
+        let mut detector = Detector::new(&local, true, false).unwrap();
+        detector.warm().unwrap();
+        let image = vec![0; 112 * 112 * 4];
+        let face = pk_photo_core::portrait::FaceRegion {
+            x: 0.,
+            y: 0.,
+            w: 1.,
+            h: 1.,
+            confidence: 1.,
+        };
+        assert_eq!(detector.points(&image, 112, 112, &face).unwrap().len(), 106);
+    });
+}
+
+#[test]
+fn cleanup_requires_verified_targets_and_preserves_unmanaged_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut m = parse(include_bytes!("../../worker/manifest.json")).unwrap();
+    m.colors = (packs::sha256_hex(b"color"), 5);
+    m.runtime = (packs::sha256_hex(b"runtime"), 7);
+    let cache = root.join(CACHE);
+    fs::create_dir(&cache).unwrap();
+    let old = "a".repeat(64);
+    let old_dir = root.join(format!("runtime-{old}"));
+    let current = root.join(format!("runtime-{}", m.runtime.0));
+    for path in [&old_dir, &current] {
+        fs::create_dir(path).unwrap();
+        for name in RUNTIME_FILES {
+            fs::write(path.join(name), b"fixture").unwrap();
+        }
+    }
+    let unknown = old_dir.join("user.jpg");
+    fs::write(&unknown, b"keep").unwrap();
+    let retired = cache.join(&old);
+    fs::write(&retired, b"old").unwrap();
+    fs::write(cache.join(&m.colors.0), b"color").unwrap();
+    let runtime = cache.join(&m.runtime.0);
+    fs::write(&runtime, b"runtime").unwrap();
+    prune(root, &m).unwrap();
+    assert!(retired.exists());
+    m.live = true;
+    fs::write(&runtime, b"corrupt").unwrap();
+    prune(root, &m).unwrap();
+    assert!(retired.exists());
+    fs::write(&runtime, b"runtime").unwrap();
+    let model = "b".repeat(64);
+    m.models.insert("face".into(), (model.clone(), 123));
+    let partial = cache.join(format!("{model}.part"));
+    fs::write(&partial, b"part").unwrap();
+    prune(root, &m).unwrap();
+    prune(root, &m).unwrap();
+    assert!(partial.exists() && unknown.exists() && current.join("DirectML.dll").exists());
+    assert!(!retired.exists() && !old_dir.join("DirectML.dll").exists());
 }

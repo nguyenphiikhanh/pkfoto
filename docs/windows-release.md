@@ -19,3 +19,11 @@ Before release, test a fresh Windows user with an empty cache against a staging 
 ## Optional macOS builds
 
 Enable `include_macos` to also build both Mac targets. Use `node scripts/stage.mjs --include-macos` for equivalent local staging with both Mac artifact directories present. These builds read `latest-macos.json`, so Windows-only releases leave the Mac update stream intact. The NSIS installer hook is specific to Windows.
+
+## Windows Download Manager
+
+The separate debug configuration src-tauri/staging.json builds an unsigned per-user staging installer with its own product name, executable and app data directory. The staging workflow uses a fresh GitHub-hosted runner and does not publish artifacts. The installer hook waits for --prepare-packs. An offline installation defers downloads until startup. A successful installer exit alone does not prove that assets are available.
+
+For production builds, set PK_ASSET_ORIGIN at compile time to the HTTPS asset endpoint including its path prefix (without a trailing slash) to opt into the same manager. Keep PK_CDN for the updater. Without PK_ASSET_ORIGIN the original release color-pack flow remains active. Maintain the embedded manifest in worker/manifest.json as a fallback and the native DLL pins in ultra.rs. Validate the production origin and manifest before signing. The debug staging endpoint must not be used for production.
+
+The model downloader permits at most two simultaneous requests within a portrait request. It reuses existing local or verified cached files and serializes competing portrait requests. Only approved models should be listed on a public Worker.

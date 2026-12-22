@@ -1,6 +1,6 @@
 mod ai;
 mod camera;
-#[cfg(all(windows, debug_assertions))]
+#[cfg(windows)]
 mod download;
 mod hardware;
 mod license;
@@ -75,6 +75,10 @@ async fn colors(_root: PathBuf) -> Result<String, String> {
 }
 #[cfg(not(debug_assertions))]
 async fn colors(app_data: PathBuf) -> Result<String, String> {
+    #[cfg(windows)]
+    if download::enabled() {
+        return download::colors(&app_data).await;
+    }
     let hash = env!("PK_PACK_HASH");
     const MAX_PACK_BYTES: usize = 1024 * 1024;
     if let Some(data) =
@@ -118,16 +122,17 @@ async fn initialize(app: tauri::AppHandle, state: Shared<'_>) -> Result<Option<S
         return Ok(None);
     }
     license::require()?;
-    #[cfg(all(windows, debug_assertions))]
+    #[cfg(windows)]
     let _ = download::APP.set(app.clone());
-    let data = colors(app.path().app_local_data_dir().map_err(err)?).await?;
+    let root = app.path().app_local_data_dir().map_err(err)?;
+    #[cfg(all(windows, debug_assertions))]
+    let root = download::cache_root(root);
+    let data = colors(root.clone()).await?;
     license::require()?;
     state.lock().map_err(err)?.ready = true;
     #[cfg(windows)]
     {
-        #[cfg(debug_assertions)]
-        {
-            let root = app.path().app_local_data_dir().map_err(err)?;
+        if download::enabled() {
             tauri::async_runtime::spawn(async move {
                 let result = download::runtime(&root).await;
                 download::finished(result.is_ok());
@@ -139,15 +144,14 @@ async fn initialize(app: tauri::AppHandle, state: Shared<'_>) -> Result<Option<S
                 }
                 ai::preload();
             });
+        } else {
+            ai::preload();
         }
-        #[cfg(not(debug_assertions))]
-        ai::preload();
     }
     Ok(Some(data))
 }
-#[cfg(all(any(windows, target_os = "macos"), not(debug_assertions)))]
-fn prepare_packs_app_data() -> Option<PathBuf> {
-    let identifier = packs::parse_tauri_identifier(include_str!("../tauri.conf.json")).ok()?;
+#[cfg(any(windows, all(target_os = "macos", not(debug_assertions))))]
+fn prepare_packs_app_data(identifier: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join(identifier))
@@ -164,12 +168,21 @@ fn prepare_packs_app_data() -> Option<PathBuf> {
 }
 
 pub fn run() {
-    #[cfg(all(any(windows, target_os = "macos"), not(debug_assertions)))]
+    let context = tauri::generate_context!();
+    #[cfg(any(windows, all(target_os = "macos", not(debug_assertions))))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--prepare-packs")) {
-        let Some(app_data) = prepare_packs_app_data() else {
+        let Some(app_data) = prepare_packs_app_data(&context.config().identifier) else {
             std::process::exit(1)
         };
-        let result = tauri::async_runtime::block_on(colors(app_data));
+        let result = tauri::async_runtime::block_on(async {
+            #[cfg(windows)]
+            if download::enabled() {
+                download::colors(&app_data).await?;
+                download::runtime(&app_data).await?;
+                return Ok::<(), String>(());
+            }
+            colors(app_data).await.map(|_| ())
+        });
         std::process::exit(if result.is_ok() { 0 } else { 1 });
     }
     let builder = tauri::Builder::default();
@@ -198,6 +211,6 @@ pub fn run() {
             media::choose_output,
             media::export
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("PK-Foto startup failed");
 }

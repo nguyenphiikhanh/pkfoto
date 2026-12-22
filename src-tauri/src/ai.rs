@@ -69,8 +69,9 @@ pub fn ai_invalidate_gpu(
     Ok(())
 }
 
-#[tauri::command(async)]
-pub fn ai_detect_faces(
+#[tauri::command]
+pub async fn ai_detect_faces(
+    _app: tauri::AppHandle,
     state: Shared<'_>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Vec<Value>, String> {
@@ -90,6 +91,19 @@ pub fn ai_detect_faces(
     }
     if data.len() != width as usize * height as usize * 4 {
         return Err("Invalid RGBA frame".into());
+    }
+    #[cfg(windows)]
+    if let Some(local) = model_dir().filter(|_| crate::download::enabled()) {
+        use tauri::Manager;
+        let root = crate::download::cache_root(_app.path().app_local_data_dir().map_err(err)?);
+        match crate::download::portrait_models(&root, &local).await {
+            Ok(true) => *DETECTOR.lock().map_err(err)? = None,
+            Ok(false) => {}
+            Err(e) => {
+                crate::download::finished(false);
+                eprintln!("Model fallback: {e}");
+            }
+        }
     }
     #[cfg(windows)]
     let (regions, points) = native_detect(data, width, height);

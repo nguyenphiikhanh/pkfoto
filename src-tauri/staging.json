@@ -1,0 +1,6 @@
+{
+  "identifier":"app.pkfoto.staging",
+  "productName":"PK-Foto Staging",
+  "mainBinaryName":"pk-foto-staging",
+  "bundle":{"windows":{"nsis":{"installMode":"currentUser","installerHooks":"windows/installer-hooks.nsh"}}}
+}
