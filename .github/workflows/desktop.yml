@@ -25,9 +25,9 @@ jobs:
       - run: node scripts/installer.test.mjs
       - run: node license-service/service.test.mjs
       - run: cargo test --locked --manifest-path src-tauri/photo-core/Cargo.toml
-      - name: Check Windows device credentials
+      - name: Check Windows credentials and hardware detection
         if: runner.os == 'Windows'
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml license::
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
       - run: npm run build
         env:
           PK_CDN: ${{ vars.PK_CDN }}

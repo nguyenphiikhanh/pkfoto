@@ -317,3 +317,29 @@ dialog p {
   font-size: 13px;
   padding: 7px;
 }
+#hardware {
+  padding: 6px 10px;
+}
+#device {
+  width: min(520px, 90vw);
+  max-height: 85vh;
+  overflow: auto;
+}
+#deviceStats dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+#deviceStats dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+#deviceStats h4 {
+  color: var(--accent);
+  margin: 16px 0 0;
+}
+#deviceStats p {
+  color: #b5bdc6;
+  font-size: 13px;
+}

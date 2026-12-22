@@ -1,15 +1,42 @@
 // Store only paths selected through the native file picker. The WebView receives opaque IDs.
 use crate::{Shared, err, license};
-use pk_photo_core::{names, preview, publish, real_dir, subfolder};
+use pk_photo_core::{metadata, names, preview, publish_with_metadata, real_dir, subfolder};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
 };
 use tauri::Manager;
 use tempfile::NamedTempFile;
+
+static INTERACTIVE_READS: AtomicUsize = AtomicUsize::new(0);
+
+struct InteractiveGuard;
+impl InteractiveGuard {
+    fn enter() -> Self {
+        INTERACTIVE_READS.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+impl Drop for InteractiveGuard {
+    fn drop(&mut self) {
+        INTERACTIVE_READS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+// Yield briefly to interactive preview loads without starving background export jobs.
+fn yield_for_interactive() {
+    for _ in 0..25 {
+        if INTERACTIVE_READS.load(Ordering::Acquire) == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
 
 const BASIC: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff"];
 const RAW: &[&str] = &[
@@ -115,10 +142,18 @@ pub async fn read_image(
     app: tauri::AppHandle,
     state: Shared<'_>,
     id: String,
+    priority: Option<String>,
 ) -> Result<tauri::ipc::Response, String> {
     check(&state)?;
     let path = lookup(&app, &state, &id)?;
+    let background = priority.as_deref() == Some("background");
     let bytes = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let _interactive = if background {
+            yield_for_interactive();
+            None
+        } else {
+            Some(InteractiveGuard::enter())
+        };
         let ext = path
             .extension()
             .and_then(|v| v.to_str())
@@ -230,7 +265,11 @@ pub fn export(
     if header("x-face-mau") == Some("1") {
         pk_photo_core::publish_face(&dir, &stem, data)?;
     } else {
-        publish(&dir, &stem, data, header("x-format"))?;
+        yield_for_interactive();
+        let source_meta = source
+            .as_deref()
+            .map(metadata::extract_metadata_from_path);
+        publish_with_metadata(&dir, &stem, data, header("x-format"), source_meta.as_ref())?;
     }
     Ok(())
 }

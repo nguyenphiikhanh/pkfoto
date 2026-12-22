@@ -74,6 +74,8 @@ test("Undo coalesces a slider drag and clears redo on a new edit", () => {
   assert.equal(p.redo.length, 0);
 });
 import { profile, matchCurve } from "../web/references.mjs";
+import { draw, drawAsync } from "../web/edit.mjs";
+import { createScheduler } from "../web/scheduler.mjs";
 test("Profiles ignore transparency, keep neutral masters and shift toward a warm reference", () => {
   const source = profile([128, 128, 128, 255, 255, 255, 255, 0]);
   assert.deepEqual(source, [
@@ -89,4 +91,129 @@ test("Profiles ignore transparency, keep neutral masters and shift toward a warm
   assert.ok(match[2][128] < 128);
   assert.equal(match[0][255], 255);
   assert.equal(match[2][0], 0);
+});
+test("Scheduler coalesces rapid slider previews, discards stale photos and yields background export", async () => {
+  const queuedFrames = new Map();
+  let nextFrame = 1;
+  let clock = 100;
+  const scheduler = createScheduler({
+    scheduleFrame: (cb) => {
+      const id = nextFrame++;
+      queuedFrames.set(id, cb);
+      return id;
+    },
+    cancelFrame: (id) => queuedFrames.delete(id),
+    yieldTick: () => Promise.resolve(),
+    now: () => clock,
+    sliceBudgetMs: 10,
+  });
+
+  // Rapid slider updates coalesce so only the latest revision renders.
+  const rendered = [];
+  const r1 = scheduler.nextEditRevision();
+  scheduler.schedulePreview(r1, (rev) => rendered.push(rev));
+  const r2 = scheduler.nextEditRevision();
+  scheduler.schedulePreview(r2, (rev) => rendered.push(rev));
+  const r3 = scheduler.nextEditRevision();
+  scheduler.schedulePreview(r3, (rev) => rendered.push(rev));
+  assert.equal(queuedFrames.size, 1);
+  assert.equal(scheduler.shouldYield(), true);
+  for (const cb of [...queuedFrames.values()]) cb();
+  assert.deepEqual(rendered, [r3]);
+
+  // Rapid photo switches invalidate stale loads and make background export wait until idle.
+  const firstPhoto = scheduler.nextPhotoRevision();
+  const secondPhoto = scheduler.nextPhotoRevision();
+  assert.equal(scheduler.isCurrentPhoto(firstPhoto.photoRevision), false);
+  assert.equal(scheduler.isCurrentPhoto(secondPhoto.photoRevision), true);
+
+  const release = scheduler.beginInteractive();
+  let resumed = false;
+  const waiting = scheduler.yieldToInteractive().then(() => {
+    resumed = true;
+  });
+  await Promise.resolve();
+  assert.equal(resumed, false);
+  release();
+  await waiting;
+  assert.equal(resumed, true);
+
+  // After interactive activity cools down, background export yields only when a slice exceeds budget.
+  clock += 50;
+  assert.equal(scheduler.shouldYield(clock), false);
+  assert.equal(scheduler.shouldYield(clock - 15), true);
+});
+test("Cooperative drawAsync matches synchronous draw byte-for-byte and yields between strips", async () => {
+  function mockCanvas(sourcePixels, width, height) {
+    let buffer = new Uint8ClampedArray(width * height * 4);
+    return {
+      width: 0,
+      height: 0,
+      pixels: () => buffer,
+      getContext() {
+        return {
+          fillStyle: "",
+          fillRect() {},
+          drawImage() {
+            buffer = sourcePixels.slice();
+          },
+          getImageData(_x, y, w, h) {
+            const start = y * w * 4;
+            return {
+              data: buffer.slice(start, start + w * h * 4),
+              width: w,
+              height: h,
+            };
+          },
+          putImageData(imgData, _x, y) {
+            buffer.set(imgData.data, y * imgData.width * 4);
+          },
+        };
+      },
+    };
+  }
+
+  // Use dimensions that span multiple 4 MiB strips (width=2048 -> 512 rows/strip, height=1100 -> 3 strips).
+  const width = 2048,
+    height = 1100;
+  const source = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < source.length; i += 4) {
+    source[i] = (i >> 2) & 255;
+    source[i + 1] = (i >> 6) & 255;
+    source[i + 2] = (i >> 10) & 255;
+    source[i + 3] = 255;
+  }
+  const img = { naturalWidth: width, naturalHeight: height };
+  const settings = {
+    ...defaults(),
+    look: 1,
+    light: 12,
+    contrast: 8,
+    sat: 15,
+    mask: { x: 0.1, y: 0.1, w: 0.8, h: 0.8 },
+  };
+  const syncCanvas = mockCanvas(source, width, height);
+  const asyncCanvas = mockCanvas(source, width, height);
+
+  draw(syncCanvas, img, settings, colors, Infinity, false);
+  let yields = 0;
+  const completed = await drawAsync(asyncCanvas, img, settings, colors, {
+    max: Infinity,
+    opaque: false,
+    shouldYield: () => true,
+    yieldNow: async () => {
+      yields += 1;
+    },
+  });
+  assert.equal(completed, true);
+  assert.equal(yields, 2);
+  assert.deepEqual(asyncCanvas.pixels(), syncCanvas.pixels());
+
+  // Cancellation aborts before finishing.
+  const cancelledCanvas = mockCanvas(source, width, height);
+  let checks = 0;
+  const cancelled = await drawAsync(cancelledCanvas, img, settings, colors, {
+    shouldCancel: () => ++checks > 2,
+  });
+  assert.equal(cancelled, false);
 });

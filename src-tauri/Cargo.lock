@@ -2671,7 +2671,10 @@ dependencies = [
 name = "pk-photo-core"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
+ "flate2",
  "image",
+ "moxcms",
  "tempfile",
 ]
 

@@ -6,6 +6,7 @@
   <link rel="stylesheet" href="style.css" />
   <header>
     <b>PK-Foto</b><span id="status" role="status"></span>
+    <button id="hardware" data-t="hardware" aria-haspopup="dialog"></button>
     <select id="language" aria-label="Language">
       <option value="en">English</option>
       <option value="vi">Tiếng Việt</option>
@@ -79,6 +80,7 @@
           <button class="primary" id="export" data-t="export"></button>
         </div>
         <button id="face" data-t="face"></button>
+        <button id="pauseExport" data-t="pauseExport" hidden></button>
         <button id="resume" hidden></button>
       </footer>
     </aside>
@@ -106,6 +108,14 @@
       <button type="submit" data-t="activate" class="primary"></button>
     </form>
     <button id="action" hidden></button>
+  </dialog>
+  <dialog id="device" aria-labelledby="deviceTitle">
+    <h3 id="deviceTitle" data-t="hardware"></h3>
+    <div id="deviceStats" aria-live="polite"></div>
+    <div class="row">
+      <button id="refreshDevice" data-t="refresh"></button>
+      <button id="closeDevice" data-t="close" autofocus></button>
+    </div>
   </dialog>
   <script type="module" src="app.js"></script>
 </html>

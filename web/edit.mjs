@@ -105,14 +105,7 @@ export function adjust(data, settings, lut) {
   return processRows(data, transform(settings, lut));
 }
 
-export function draw(
-  canvas,
-  img,
-  settings,
-  luts,
-  max = Infinity,
-  opaque = false,
-) {
+function prepareDraw(canvas, img, settings, luts, max, opaque) {
   const source = settings.crop || full;
   const { naturalWidth: w, naturalHeight: h } = img;
   const sw = source.w * w,
@@ -135,7 +128,7 @@ export function draw(
     !settings.contrast &&
     !settings.sat
   )
-    return;
+    return null;
   const mask = settings.mask && projection(settings.mask, source);
   const apply = transform(
     settings,
@@ -143,9 +136,57 @@ export function draw(
   );
   // Keep pixel readbacks under 4 MiB per strip even on large exports.
   const rows = Math.max(1, Math.floor(1048576 / width));
+  return { ctx, width, height, mask, apply, rows };
+}
+
+export function draw(
+  canvas,
+  img,
+  settings,
+  luts,
+  max = Infinity,
+  opaque = false,
+) {
+  const plan = prepareDraw(canvas, img, settings, luts, max, opaque);
+  if (!plan) return;
+  const { ctx, width, height, mask, apply, rows } = plan;
   for (let y = 0; y < height; y += rows) {
     const pixels = ctx.getImageData(0, y, width, Math.min(rows, height - y));
     processRows(pixels.data, apply, width, height, mask, y);
     ctx.putImageData(pixels, 0, y);
   }
+}
+
+// Cooperative full-resolution render that yields between strips so interactive previews stay responsive.
+export async function drawAsync(
+  canvas,
+  img,
+  settings,
+  luts,
+  {
+    max = Infinity,
+    opaque = false,
+    shouldYield = () => false,
+    yieldNow = () => new Promise((resolve) => setTimeout(resolve, 0)),
+    shouldCancel = () => false,
+    now = () => performance.now(),
+  } = {},
+) {
+  if (shouldCancel()) return false;
+  const plan = prepareDraw(canvas, img, settings, luts, max, opaque);
+  if (!plan) return true;
+  const { ctx, width, height, mask, apply, rows } = plan;
+  let sliceStart = now();
+  for (let y = 0; y < height; y += rows) {
+    if (shouldCancel()) return false;
+    if (y > 0 && shouldYield(sliceStart)) {
+      await yieldNow();
+      if (shouldCancel()) return false;
+      sliceStart = now();
+    }
+    const pixels = ctx.getImageData(0, y, width, Math.min(rows, height - y));
+    processRows(pixels.data, apply, width, height, mask, y);
+    ctx.putImageData(pixels, 0, y);
+  }
+  return true;
 }

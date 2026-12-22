@@ -1,5 +1,12 @@
+pub mod ai_runtime;
+pub mod cleanup;
+pub mod hardware;
+pub mod metadata;
 pub mod names;
-use image::{DynamicImage, ImageFormat, ImageReader};
+use image::{
+    DynamicImage, ImageDecoder, ImageFormat, ImageReader,
+    codecs::tiff::TiffDecoder,
+};
 use std::{
     borrow::Cow,
     fs,
@@ -55,7 +62,24 @@ pub fn encode(img: &DynamicImage, format: ImageFormat) -> Result<Vec<u8>, String
 pub fn preview(data: Vec<u8>) -> Result<Vec<u8>, String> {
     match image::guess_format(&data).map_err(|e| e.to_string())? {
         ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP => Ok(data),
-        f @ (ImageFormat::Tiff | ImageFormat::Bmp) => encode(&decode(&data, f)?, ImageFormat::Png),
+        ImageFormat::Tiff => {
+            let mut decoder = TiffDecoder::new(Cursor::new(&data)).map_err(|e| e.to_string())?;
+            let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+            let icc = decoder.icc_profile().ok().flatten();
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(32768);
+            limits.max_image_height = Some(32768);
+            limits.max_alloc = Some(768 * 1024 * 1024);
+            decoder.set_limits(limits).map_err(|e| e.to_string())?;
+            let mut img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+            img.apply_orientation(orientation);
+            if let Some(profile) = icc.as_deref() {
+                let _ = metadata::convert_image_icc_to_srgb(&mut img, profile);
+            }
+            let srgb = metadata::srgb_icc_profile().ok();
+            metadata::encode_png_with_icc(&img, srgb)
+        }
+        ImageFormat::Bmp => encode(&decode(&data, ImageFormat::Bmp)?, ImageFormat::Png),
         _ => Err("Unsupported file type".into()),
     }
 }
@@ -82,6 +106,47 @@ pub fn publish(
                 ImageFormat::Tiff
             };
             (ext, Cow::Owned(encode(&image, format)?))
+        }
+        _ => return Err("Invalid output format".into()),
+    };
+    commit(dir, stem, ext, &pixels, false)
+}
+
+/// Commit an exported photo while attaching a standard sRGB ICC profile and sanitized EXIF
+/// metadata extracted from the source image (orientation reset, dimensions updated, stale thumbnail cleared).
+pub fn publish_with_metadata(
+    dir: &Path,
+    stem: &str,
+    data: &[u8],
+    format: Option<&str>,
+    source: Option<&metadata::SourceMetadata>,
+) -> Result<PathBuf, String> {
+    real_dir(dir)?;
+    names::safe_name(stem)?;
+    let dims = metadata::fast_dimensions(data);
+    let sanitized_exif = source
+        .and_then(|m| m.exif.as_deref())
+        .and_then(|raw| dims.and_then(|(w, h)| metadata::sanitize_exif_for_export(raw, w, h)));
+    let srgb_icc = metadata::srgb_icc_profile().ok();
+
+    let (ext, pixels): (&str, Cow<'_, [u8]>) = match (image::guess_format(data), format) {
+        (Ok(ImageFormat::Jpeg), None | Some("jpg" | "jpeg")) if data.ends_with(&[0xff, 0xd9]) => {
+            let enriched =
+                metadata::inject_jpeg_metadata(data, sanitized_exif.as_deref(), srgb_icc)?;
+            ("jpg", Cow::Owned(enriched))
+        }
+        (Ok(ImageFormat::Png), None | Some("png")) => {
+            let enriched =
+                metadata::inject_png_metadata(data, sanitized_exif.as_deref(), srgb_icc)?;
+            ("png", Cow::Owned(enriched))
+        }
+        (Ok(ImageFormat::Png), Some("tif")) => {
+            let image = decode(data, ImageFormat::Png)?;
+            ("tif", Cow::Owned(metadata::encode_tiff_with_icc(&image, srgb_icc)?))
+        }
+        (Ok(ImageFormat::Png), Some("bmp")) => {
+            let image = decode(data, ImageFormat::Png)?;
+            ("bmp", Cow::Owned(encode(&image, ImageFormat::Bmp)?))
         }
         _ => return Err("Invalid output format".into()),
     };
@@ -181,5 +246,39 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(root.path(), root.path().join("PK-Foto")).unwrap();
         assert!(subfolder(root.path()).is_err());
+    }
+    #[test]
+    fn publish_with_metadata_embeds_icc_and_sanitized_exif() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = subfolder(temp.path()).unwrap();
+        let png = encode(&DynamicImage::new_rgba8(12, 8), ImageFormat::Png).unwrap();
+        let source_meta = metadata::SourceMetadata {
+            exif: Some({
+                // Minimal EXIF with Orientation=6.
+                let mut b = Vec::new();
+                b.extend_from_slice(b"II");
+                b.extend_from_slice(&42u16.to_le_bytes());
+                b.extend_from_slice(&8u32.to_le_bytes());
+                b.extend_from_slice(&1u16.to_le_bytes());
+                b.extend_from_slice(&0x0112u16.to_le_bytes());
+                b.extend_from_slice(&3u16.to_le_bytes());
+                b.extend_from_slice(&1u32.to_le_bytes());
+                b.extend_from_slice(&6u16.to_le_bytes());
+                b.extend_from_slice(&0u16.to_le_bytes());
+                b.extend_from_slice(&0u32.to_le_bytes());
+                b
+            }),
+            icc: None,
+        };
+        let png_file = publish_with_metadata(&dir, "Meta", &png, Some("png"), Some(&source_meta)).unwrap();
+        let extracted_png = metadata::extract_metadata_from_path(&png_file);
+        assert!(extracted_png.icc.is_some());
+        assert_eq!(
+            image::metadata::Orientation::from_exif_chunk(extracted_png.exif.as_deref().unwrap()),
+            Some(image::metadata::Orientation::NoTransforms)
+        );
+        let tif_file = publish_with_metadata(&dir, "Meta", &png, Some("tif"), Some(&source_meta)).unwrap();
+        let extracted_tif = metadata::extract_metadata_from_path(&tif_file);
+        assert!(extracted_tif.icc.is_some());
     }
 }

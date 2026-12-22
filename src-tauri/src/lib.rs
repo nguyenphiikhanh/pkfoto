@@ -1,3 +1,4 @@
+mod hardware;
 mod license;
 mod media;
 #[cfg(windows)]
@@ -74,6 +75,9 @@ async fn colors(root: PathBuf) -> Result<String, String> {
     let valid = |b: &[u8]| format!("{:x}", Sha256::digest(b)) == hash;
     if let Ok(data) = fs::read(&path) {
         if valid(&data) {
+            if let Some(app_data) = root.parent() {
+                let _ = pk_photo_core::cleanup::clean_app_data_caches(app_data, &[hash], &[]);
+            }
             return String::from_utf8(data).map_err(err);
         }
     }
@@ -99,9 +103,15 @@ async fn colors(root: PathBuf) -> Result<String, String> {
     if !valid(&data) {
         return Err("Invalid pack digest".into());
     }
-    let mut tmp = tempfile::NamedTempFile::new_in(root).map_err(err)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(&root).map_err(err)?;
     tmp.write_all(&data).map_err(err)?;
+    tmp.as_file().sync_all().map_err(err)?;
     tmp.persist(path).map_err(err)?;
+    if let Some(app_data) = root.parent() {
+        // Prune superseded packs, unused models, staging leftovers and empty cache dirs
+        // only after the active version's pack is verified and persisted on disk.
+        let _ = pk_photo_core::cleanup::clean_app_data_caches(app_data, &[hash], &[]);
+    }
     String::from_utf8(data).map_err(err)
 }
 
@@ -143,6 +153,7 @@ pub fn run() {
             initialize,
             check_version,
             license::authorize,
+            hardware::hardware_snapshot,
             media::choose_images,
             media::read_image,
             media::clear_images,

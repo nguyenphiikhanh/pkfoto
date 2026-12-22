@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const dialog = document.querySelector("dialog"),
+const dialog = document.getElementById("notice").closest("dialog"),
   main = document.querySelector("main");
 const { invoke } = window.__TAURI__.core;
 const errors = new Set([
@@ -29,6 +29,7 @@ export function access({ language, initialize, busy }) {
     clearTimeout(deadline);
     notice = message;
     action = next;
+    $("device").close();
     main.inert = true;
     const needsKey = errors.has(message);
     $("activation").hidden = !needsKey;

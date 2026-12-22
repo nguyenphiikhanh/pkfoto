@@ -12,7 +12,7 @@ When goals compete, protect the user's edits and output quality first. During ed
 - Load a model on demand. Prefetch only when the next use is likely and memory and compute budgets allow it. Stop speculative work when interactive requests arrive or memory pressure rises.
 - Share concurrent requests for the same model load. Cache ready sessions and reusable buffers by model version, adapter, execution backend, precision and compatible input shape. Reuse them across photos and preview updates. Invalidate incompatible entries when the model, runtime, adapter or driver changes.
 - Avoid uploading unchanged weights or moving intermediate images between CPU and GPU unnecessarily. Measure transfer time and bytes. Reuse compatible GPU buffers across processing stages where supported.
-- Keep models on disk independently of GPU residency. Evicting a model from GPU memory must not trigger another CDN download when a verified local copy exists.
+- Keep models on disk independently of GPU residency. Evicting an active model from GPU memory must not trigger another CDN download when a verified local copy exists. When an application update supersedes or retires a model version, delete the unused model files and obsolete compiled caches on disk per the [update cleanup specification](update-cleanup.md).
 
 ## Hardware and scheduling
 

@@ -40,6 +40,42 @@ try {
         core: {
           invoke: async (cmd, data, opts) => {
             if (cmd === "check_version") return window.blocked || false;
+            if (cmd === "hardware_snapshot") {
+              window.probes = (window.probes || 0) + 1;
+              return {
+                threads: 8,
+                memory: { available: 4294967296, total: 8589934592 },
+                adapters:
+                  window.probes === 1
+                    ? [
+                        {
+                          name: "Test GPU",
+                          kind: "integrated",
+                          dedicated: 0,
+                          shared: 4294967296,
+                          local: { remaining: 0 },
+                        },
+                        {
+                          name: "GPU 2",
+                          kind: "discrete",
+                          dedicated: 1073741824,
+                          shared: 4294967296,
+                          local: null,
+                        },
+                      ]
+                    : [],
+                profiles: [
+                  {
+                    workload: "interactive_preview",
+                    backend: window.probes === 1 ? "directml" : "cpu",
+                    precision: window.probes === 1 ? "fp16" : "fp32",
+                    memory_budget_bytes: 536870912,
+                    tile_size: 512,
+                    max_concurrency: 1,
+                  },
+                ],
+              };
+            }
             if (cmd === "initialize") return pack;
             if (cmd === "authorize") {
               if (localStorage.licensed) return window.ttl || 900000;
@@ -65,6 +101,8 @@ try {
               if (opts.headers["x-face-mau"] === "1")
                 window.face = opts.headers["x-source"];
               if (window.interrupt && window.saves.length === 1) throw "io";
+              if (window.slowExport)
+                await new Promise((resolve) => setTimeout(resolve, 80));
               window.saves.push([
                 new Uint8Array(data)[0],
                 opts.headers["x-source"],
@@ -92,6 +130,20 @@ try {
   await page.press("#key", "Enter");
   await page.waitForSelector("main:not([inert])");
   assert.equal(await page.textContent("#add"), "Thêm ảnh");
+  assert.equal(await page.evaluate(() => window.probes), undefined);
+  await page.click("#hardware");
+  await page.waitForSelector("#deviceStats dl");
+  assert.match(await page.textContent("#deviceStats"), /Test GPU/);
+  assert.match(await page.textContent("#deviceStats"), /0 MiB/);
+  assert.match(await page.textContent("#deviceStats"), /Chưa có dữ liệu/);
+  assert.match(await page.textContent("#deviceStats"), /DirectML FP16/);
+  await page.click("#refreshDevice");
+  await page.waitForFunction(() =>
+    document
+      .querySelector("#deviceStats")
+      .textContent.includes("Không tìm thấy GPU"),
+  );
+  await page.click("#closeDevice");
   await page.click("#add");
   await page.waitForFunction(
     () => document.querySelector("canvas").width === 1024,
@@ -151,8 +203,16 @@ try {
   assert.deepEqual(await page.evaluate(() => window.saves), [
     [137, "second", "png"],
   ]);
+  await page.evaluate(() => (window.slowExport = true));
   await page.click("#export");
+  await page.waitForSelector("#pauseExport:not([hidden])");
+  assert.equal(
+    await page.locator("main").evaluate((m) => m.inert),
+    false,
+  );
+  await page.locator("#light").fill("10");
   await page.waitForFunction(() => window.saves.length === 3);
+  await page.evaluate(() => (window.slowExport = false));
   assert.deepEqual(await page.evaluate(() => window.saves.slice(1)), [
     [255, "first", "jpg"],
     [255, "second", "jpg"],

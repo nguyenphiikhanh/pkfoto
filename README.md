@@ -28,18 +28,22 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml license::
 
 Chạy `npm run pack` trước khi gọi Cargo trực tiếp trên bản debug nếu chưa chạy `npm test` hoặc `npm run dev`. Bài thử Chromium Linux tùy chọn nằm trong tests/editor-smoke.mjs, dùng playwright-core và @sparticuz/chromium, mô phỏng IPC.
 
+## Kiểm tra phần cứng trên Windows
+
+Sau khi kích hoạt, chọn **Hardware** hoặc **Phần cứng** ở thanh trên. Bấm **Làm mới** để đọc lại số luồng CPU khả dụng, lượng RAM còn trống, thông tin từng GPU (rời/tích hợp, ngân sách local và dùng chung) cùng cấu hình đề xuất cho từng tác vụ (xem trước, chỉnh chân dung AI, xử lý nền AI, xuất hàng loạt). Hạn mức dùng chung lấy từ RAM hệ thống. Ngân sách GPU còn lại tính theo tiến trình PK-Foto và thay đổi theo tải của Windows. Không cộng hai số này để ước tính kích thước model có thể tải. Khi driver không cung cấp dữ liệu, giao diện sẽ báo thiếu thông tin.
+
 ## Tính năng hiện có
 
-- Nhập và xem trước JPEG, PNG, WebP, BMP, TIFF. Với RAW, Windows cần có codec WIC hỗ trợ định dạng máy ảnh. Luồng RAW hiện dùng ảnh RGBA 8 bit, chưa có quy trình phát triển RAW chuyên dụng.
+- Nhập và xem trước JPEG, PNG, WebP, BMP, TIFF. TIFF và RAW (qua codec WIC trên Windows) tự áp dụng hướng EXIF và chuyển đổi hồ sơ ICC RGB về sRGB (`moxcms`). Luồng RAW hiện dùng ảnh RGBA 8 bit, chưa có quy trình phát triển RAW chuyên dụng.
 - Cắt ảnh và tạo mặt nạ elip bằng thao tác kéo. Chỉnh phơi sáng, tương phản, độ bão hòa, dùng bốn bảng màu, lưu preset, hoàn tác và làm lại.
 - Lưu tối đa 300 mẫu màu dưới dạng ảnh thu nhỏ và thống kê kênh màu trong IndexedDB. Hiệu ứng chuyển màu sử dụng thống kê RGB. Có thể xuất JPEG mẫu với hậu tố _FaceMau.
-- Xuất hàng loạt JPEG 95%, PNG, TIFF và BMP, lựa chọn thư mục đích hoặc thư mục PK-Foto cạnh ảnh gốc. Cùng tên được đánh số từ (2). Các định dạng xuất đi qua Canvas, chưa giữ metadata EXIF và chưa có quản lý ICC đầy đủ.
+- Xuất hàng loạt chạy nền không khóa trình chỉnh sửa (tự nhường cho thao tác xem trước và hỗ trợ tạm dừng/tiếp tục), hỗ trợ JPEG 95%, PNG, TIFF và BMP, chọn thư mục đích hoặc thư mục PK-Foto cạnh ảnh gốc, đánh số trùng từ (2). Khi xuất, JPEG/PNG giữ metadata EXIF đã chuẩn hóa (đặt lại hướng ảnh về 1, cập nhật kích thước, bỏ thumbnail cũ) và nhúng hồ sơ sRGB ICC (JPEG/PNG/TIFF).
 - Phục hồi ảnh đang chọn, thiết lập chỉnh sửa và hàng đợi khi mở lại. Giữ file nguồn tại vị trí cũ. Lịch sử hoàn tác chỉ có trong phiên hiện tại. Khi tiếp tục xuất, chọn lại thư mục đích nếu cần. Nếu ứng dụng bị dừng sau khi ghi file và trước khi lưu tiến độ, có thể xuất thêm một bản đánh số.
 - Mặc định tiếng Anh, tùy chọn tiếng Việt. Khi thêm ngôn ngữ, cập nhật web/text.mjs, hai danh sách chọn ngôn ngữ và kiểm thử khóa dịch.
 
 ## Cấu trúc và dữ liệu
 
-- web/ chứa trình chỉnh sửa và giao diện kích hoạt. src-tauri/src/ quản lý lệnh native, quyền sử dụng, cập nhật và đọc ảnh RAW qua WIC. src-tauri/photo-core/ chứa mã xử lý tệp dùng chung.
+- web/ chứa trình chỉnh sửa, bộ lập lịch xem trước ưu tiên tương tác và giao diện kích hoạt. src-tauri/src/ quản lý lệnh native, quyền sử dụng, cập nhật, chẩn đoán phần cứng DXGI và đọc ảnh RAW qua WIC. src-tauri/photo-core/ chứa mã xử lý tệp, quản lý ICC/EXIF, lập cấu hình phần cứng và lõi quản lý vòng đời model AI.
 - license-service/ chạy trên máy chủ riêng. Không đưa khóa bí mật, cơ sở dữ liệu hay quyền ghi R2 vào desktop.
 - scripts/ tạo gói màu, cấu hình build, manifest và công cụ đo. Giữ lockfile trong Git. cdn/, artifacts/ và thư mục target được bỏ qua.
 - Đường dẫn ảnh nằm trong photos.json ở thư mục dữ liệu cục bộ. WebView lưu ID, tên ảnh, thiết lập, preset và tiến độ. Xóa danh sách sẽ bỏ liên kết nguồn và hàng đợi, giữ ảnh gốc, preset và thư viện màu.
@@ -48,6 +52,6 @@ Chạy `npm run pack` trước khi gọi Cargo trực tiếp trên bản debug n
 
 Workflow Desktop mặc định build Windows. Cần cấu hình PK_CDN, PK_LICENSE_URL, PK_PUBLIC_KEY và bí mật ký updater. Tăng đồng bộ phiên bản package.json, lockfile, Cargo.toml và tauri.conf.json. Xác nhận định danh tạm `app.pkfoto.desktop` trước khi phát hành, đồng thời cập nhật đường dẫn cache của --prepare-packs nếu thay định danh.
 
-Bộ cài NSIS gọi trình tải bộ màu, phần khởi động thử lại nếu cần. Bản release yêu cầu kết nối để kiểm tra cập nhật và key. Khi có bản mới, ứng dụng yêu cầu cài và khởi động lại. Không dùng bản thử với địa chỉ .invalid hoặc khóa ký tạm để phân phối.
+Bộ cài NSIS gọi trình tải bộ màu và dọn dẹp cache/gói cũ không còn dùng sau khi xác minh hash, phần khởi động thử lại nếu cần. Bản release yêu cầu kết nối để kiểm tra cập nhật và key. Khi có bản mới, ứng dụng yêu cầu cài tại chỗ, dọn sạch thành phần thừa và khởi động lại. Không dùng bản thử với địa chỉ .invalid hoặc khóa ký tạm để phân phối.
 
 Các chức năng AI, kết nối máy ảnh, đăng nhập đám mây và tương thích preset gốc đang chờ tích hợp. DLL và model của LK Magic không được đóng gói trong PK-Foto.

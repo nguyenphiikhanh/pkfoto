@@ -1,14 +1,17 @@
+import { bindHardware } from "./hardware.mjs";
 import { profile, library } from "./references.mjs";
 import * as locales from "./text.mjs";
-import { defaults, draw, mutate, move, region, full } from "./edit.mjs";
+import { defaults, draw, drawAsync, mutate, move, region, full } from "./edit.mjs";
 import { access } from "./access.mjs";
+import { createScheduler } from "./scheduler.mjs";
 const $ = (id) => document.getElementById(id);
 const { invoke } = window.__TAURI__.core;
 const main = document.querySelector("main"),
-  dialog = document.querySelector("dialog"),
+  dialog = document.getElementById("notice").closest("dialog"),
   canvas = document.querySelector("canvas");
 const sliders = ["light", "contrast", "sat"];
 const sessionKey = "pk-editor-v1";
+const scheduler = createScheduler();
 let photos = [],
   current,
   preview,
@@ -17,11 +20,12 @@ let photos = [],
   queue,
   mode,
   drag,
-  frame,
   guard,
   slider,
   loaded = false,
-  busy = false;
+  busy = false,
+  exporting = false,
+  exportPaused = false;
 const presets = JSON.parse(localStorage.presets || "[]");
 
 function message(text) {
@@ -67,8 +71,11 @@ function initialize(colors) {
   render();
 }
 function showQueue() {
-  $("resume").hidden = !queue;
-  if (queue) $("resume").textContent = lang.resume + " · " + queue.jobs.length;
+  $("pauseExport").hidden = !exporting;
+  $("pauseExport").disabled = exportPaused;
+  $("resume").hidden = exporting || !queue;
+  if (queue && !exporting)
+    $("resume").textContent = lang.resume + " · " + queue.jobs.length;
 }
 function options() {
   $("presets").replaceChildren(
@@ -106,8 +113,12 @@ function render() {
     "aside input,aside select,aside button,#tools button",
   ))
     el.disabled = !current;
-  $("face").disabled = !preview;
-  $("clear").disabled = !photos.length;
+  $("face").disabled = !preview || exporting;
+  $("clear").disabled = !photos.length || exporting;
+  $("export").disabled = !current || exporting;
+  $("resume").disabled = exporting;
+  $("format").disabled = !current || exporting;
+  $("destination").disabled = !current || exporting;
   $("undo").disabled = !current?.undo.length;
   $("redo").disabled = !current?.redo.length;
   $("unmask").hidden = !s.mask;
@@ -115,22 +126,23 @@ function render() {
   canvas.hidden = !preview;
   $("empty").hidden = !!current;
   showQueue();
-  cancelAnimationFrame(frame);
-  if (preview)
-    frame = requestAnimationFrame(() => {
+  if (preview) {
+    const rev = scheduler.nextEditRevision();
+    const targetPhoto = current;
+    const targetPreview = preview;
+    const settingsSnapshot = targetPhoto.settings;
+    const opaque = $("format").value === "jpg";
+    scheduler.schedulePreview(rev, () => {
+      if (current !== targetPhoto || preview !== targetPreview) return;
       try {
-        draw(
-          canvas,
-          preview,
-          current.settings,
-          luts,
-          1500,
-          $("format").value === "jpg",
-        );
+        draw(canvas, targetPreview, settingsSnapshot, luts, 1500, opaque);
       } catch {
         message(lang.bad);
       }
     });
+  } else {
+    scheduler.cancelPreview();
+  }
 }
 function update(changes, merge = false) {
   mutate(current, { ...current.settings, ...changes }, merge);
@@ -226,8 +238,8 @@ canvas.onpointerup = (e) => {
 };
 canvas.onpointercancel = () => tool(null);
 
-async function load(id) {
-  const bytes = await invoke("read_image", { id });
+async function load(id, priority = "interactive") {
+  const bytes = await invoke("read_image", { id, priority });
   const img = new Image(),
     url = URL.createObjectURL(new Blob([bytes]));
   try {
@@ -239,23 +251,32 @@ async function load(id) {
   }
 }
 async function select(photo) {
+  const { photoRevision } = scheduler.nextPhotoRevision();
   current = photo;
   preview = null;
   slider = null;
   tool(null);
-  message("");
+  if (!exporting) message("");
   render();
   persist();
   for (const p of photos) p.button.classList.toggle("active", p === photo);
   if (!photo) return;
+  const release = scheduler.beginInteractive();
   try {
-    const img = await load(photo.id);
-    if (current === photo) {
+    const img = await load(photo.id, "interactive");
+    if (scheduler.isCurrentPhoto(photoRevision) && current === photo) {
       preview = img;
       render();
     }
   } catch (e) {
-    if (current === photo && !guard.failure(e)) message(lang.bad);
+    if (
+      scheduler.isCurrentPhoto(photoRevision) &&
+      current === photo &&
+      !guard.failure(e)
+    )
+      message(lang.bad);
+  } finally {
+    release();
   }
 }
 function append({ id, name, settings = defaults() }) {
@@ -288,6 +309,7 @@ $("add").onclick = $("empty").onclick = () =>
   });
 $("clear").onclick = () =>
   task(async () => {
+    if (exporting) return;
     if (!confirm(lang.confirm)) return;
     await invoke("clear_images");
     photos = [];
@@ -325,28 +347,58 @@ $("remove").onclick = () => {
   options();
 };
 
-async function exportOne({ id, name, settings }, format, face = false) {
+async function exportOne(
+  { id, name, settings },
+  format,
+  face = false,
+  { cooperative = false, shouldCancel = () => false } = {},
+) {
   const jpeg = format === "jpg";
+  if (cooperative && scheduler.shouldYield())
+    await scheduler.yieldToInteractive();
+  if (shouldCancel()) return false;
+  const img = await load(id, cooperative ? "background" : "interactive");
+  if (shouldCancel()) return false;
   const out = document.createElement("canvas");
-  draw(out, await load(id), settings, luts, Infinity, jpeg);
-  const blob = await new Promise((resolve) =>
-    out.toBlob(resolve, jpeg ? "image/jpeg" : "image/png", 0.95),
-  );
-  out.width = 0;
-  const stem = Array.from(
-    new TextEncoder().encode(name.replace(/\.[^.]+$/, "")),
-    (b) => b.toString(16).padStart(2, "0"),
-  ).join("");
-  const headers = {
-    "x-name": stem,
-    "x-source": id,
-    "x-format": format,
-  };
-  if (face) headers["x-face-mau"] = "1";
-  await invoke("export", await blob.arrayBuffer(), { headers });
+  try {
+    if (cooperative) {
+      const completed = await drawAsync(out, img, settings, luts, {
+        max: Infinity,
+        opaque: jpeg,
+        shouldYield: (sliceStart) => scheduler.shouldYield(sliceStart),
+        yieldNow: () => scheduler.yieldToInteractive(),
+        shouldCancel,
+      });
+      if (!completed) return false;
+    } else {
+      draw(out, img, settings, luts, Infinity, jpeg);
+    }
+    if (cooperative && scheduler.shouldYield())
+      await scheduler.yieldToInteractive();
+    if (shouldCancel()) return false;
+    const blob = await new Promise((resolve) =>
+      out.toBlob(resolve, jpeg ? "image/jpeg" : "image/png", 0.95),
+    );
+    if (!blob) throw Error("Encode failed");
+    const stem = Array.from(
+      new TextEncoder().encode(name.replace(/\.[^.]+$/, "")),
+      (b) => b.toString(16).padStart(2, "0"),
+    ).join("");
+    const headers = {
+      "x-name": stem,
+      "x-source": id,
+      "x-format": format,
+    };
+    if (face) headers["x-face-mau"] = "1";
+    await invoke("export", await blob.arrayBuffer(), { headers });
+    return true;
+  } finally {
+    out.width = 0;
+  }
 }
 $("face").onclick = () =>
   task(async () => {
+    if (exporting) return;
     if (!(await invoke("choose_output", { source: false, subfolder: false })))
       return;
     try {
@@ -356,32 +408,26 @@ $("face").onclick = () =>
       if (!guard.failure(e)) message(lang.failure);
     }
   });
-async function batch(resume) {
-  if (queue && !resume && !confirm(lang.replace)) return;
-  const next = resume
-    ? queue
-    : {
-        format: $("format").value,
-        destination: $("destination").value,
-        jobs: photos.map(({ id, name, settings }) => ({ id, name, settings })),
-      };
-  const source = next.destination === "source";
-  if (
-    !(await invoke("choose_output", {
-      source,
-      subfolder: next.destination !== "folder",
-    }))
-  )
-    return;
-  queue = next;
-  const total = queue.jobs.length;
-  showQueue();
-  if (!persist()) return;
+async function runBackgroundExport(total) {
+  exporting = true;
+  exportPaused = false;
+  render();
+  const shouldCancel = () => dialog.open || exportPaused;
   try {
-    while (queue.jobs.length) {
-      if (dialog.open) return;
+    while (queue && queue.jobs.length) {
+      if (shouldCancel()) {
+        if (exportPaused) message(lang.exportPaused);
+        return;
+      }
       message(total - queue.jobs.length + 1 + " / " + total);
-      await exportOne(queue.jobs[0], queue.format);
+      const done = await exportOne(queue.jobs[0], queue.format, false, {
+        cooperative: true,
+        shouldCancel,
+      });
+      if (!done) {
+        if (exportPaused) message(lang.exportPaused);
+        return;
+      }
       queue.jobs.shift();
       if (!queue.jobs.length) queue = null;
       showQueue();
@@ -391,11 +437,54 @@ async function batch(resume) {
     message(lang.done + " " + total);
   } catch (e) {
     if (!guard.failure(e))
-      message(lang.failure + " " + (total - queue.jobs.length) + "/" + total);
+      message(lang.failure + " " + (total - (queue?.jobs.length || 0)) + "/" + total);
+  } finally {
+    exporting = false;
+    exportPaused = false;
+    render();
   }
 }
-$("export").onclick = () => task(() => batch(false));
-$("resume").onclick = () => task(() => batch(true));
+async function batch(resume) {
+  if (exporting || busy || main.inert) return;
+  if (queue && !resume && !confirm(lang.replace)) return;
+  const next = resume
+    ? queue
+    : {
+        format: $("format").value,
+        destination: $("destination").value,
+        jobs: photos.map(({ id, name, settings }) => ({
+          id,
+          name,
+          settings: {
+            ...settings,
+            crop: settings.crop ? { ...settings.crop } : null,
+            mask: settings.mask ? { ...settings.mask } : null,
+            matching: settings.matching ? { ...settings.matching } : null,
+          },
+        })),
+      };
+  const source = next.destination === "source";
+  let chosen = false;
+  await task(async () => {
+    chosen = await invoke("choose_output", {
+      source,
+      subfolder: next.destination !== "folder",
+    });
+  });
+  if (!chosen || dialog.open) return;
+  queue = next;
+  const total = queue.jobs.length;
+  showQueue();
+  if (!persist()) return;
+  void runBackgroundExport(total);
+}
+$("export").onclick = () => batch(false);
+$("resume").onclick = () => batch(true);
+$("pauseExport").onclick = () => {
+  if (!exporting) return;
+  exportPaused = true;
+  showQueue();
+};
 
 let references = [];
 function sample(settings) {
@@ -480,3 +569,5 @@ $("addRef").onclick = () =>
   });
 language(localStorage.language || "en");
 guard = access({ language: () => lang, initialize, busy: () => busy });
+
+bindHardware(invoke, () => lang, guard.failure);

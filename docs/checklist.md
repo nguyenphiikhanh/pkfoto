@@ -26,8 +26,9 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 - [x] Lưu, áp dụng, xóa preset và sao chép thiết lập cho toàn bộ ảnh.
 - [x] Chọn thư mục đích và xuất JPEG tuần tự ở chất lượng 95%, tránh ghi đè.
 - [x] Thêm bộ đọc TIFF, BMP và đường đọc RAW qua codec WIC trên Windows.
-- [ ] Kiểm thử RAW với file máy ảnh thật và các bộ codec Windows, kiểm tra hướng ảnh, độ sâu màu và độ phân giải.
-- [ ] Quản lý ICC và giữ metadata EXIF phù hợp khi xuất.
+- [ ] Kiểm thử RAW với file máy ảnh thật và các bộ codec Windows, kiểm tra hướng ảnh, độ sâu màu và độ phân giải (đã bổ sung đọc hướng EXIF và ICC từ WIC trong `raw.rs`).
+- [x] Bổ sung chuyển đổi ICC về sRGB (`moxcms`), nhúng hồ sơ sRGB ICC cho JPEG/PNG/TIFF và giữ metadata EXIF đã chuẩn hóa (đặt lại hướng ảnh, cập nhật kích thước, bỏ thumbnail cũ) cho JPEG/PNG. Đã kiểm thử đơn vị lõi Rust.
+- [ ] Kiểm chứng màu ICC (Adobe RGB, Display P3) và EXIF trên ảnh máy ảnh thật sau khi xuất trên Windows.
 - [x] Cắt ảnh không phá hủy, mặt nạ elip và hoàn tác/làm lại tối đa 40 bước trong phiên.
 - [x] Giữ tên gốc, tránh trùng bằng hậu tố (2), (3), tạo thư mục PK-Foto tại đích hoặc cạnh từng ảnh gốc.
 - [x] Xuất JPEG, PNG, BMP và TIFF. Ghi file tạm rồi công bố file hoàn chỉnh, không ghi đè.
@@ -52,11 +53,12 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 ## Hiệu năng AI và GPU trên Windows x64
 
 - [x] Ghi [đặc tả tải model, quản lý bộ nhớ và đo độ mượt](../.agent/ai-performance.md).
-- [ ] Nhận diện GPU, CPU và bộ nhớ khả dụng, chọn cấu hình theo từng tác vụ.
-- [ ] Tải và làm nóng model ở luồng nền, hợp nhất yêu cầu trùng, tái sử dụng phiên và bộ đệm GPU.
-- [ ] Giới hạn VRAM và RAM dùng chung, giảm truyền dữ liệu CPU–GPU, giải phóng model nhàn rỗi khi thiếu bộ nhớ.
-- [ ] Ưu tiên bản xem trước mới nhất khi kéo thanh chỉnh, chuyển ảnh và xuất hàng loạt.
-- [ ] Kiểm thử thiếu VRAM, mất GPU và chuyển sang CPU khi hỗ trợ, bảo toàn chỉnh sửa và hàng đợi.
+- [x] Cài đặt nhận diện CPU, RAM, DXGI GPU (rời/tích hợp, ngân sách local/non-local, thứ tự ưu tiên hiệu năng cao) và lập cấu hình theo từng tác vụ (xem trước, chỉnh chân dung, tách nền, xuất hàng loạt), hiển thị trong hộp thoại Phần cứng. Đã kiểm thử đơn vị lõi Rust và `cargo check --tests` Windows x64.
+- [ ] Xác minh nhận diện DXGI và cấu hình chọn được trên các cấu hình Windows thật (GPU tích hợp, laptop hai GPU, GPU rời).
+- [x] Xây dựng lõi quản lý vòng đời model AI (`pk-photo-core::ai_runtime`): hợp nhất yêu cầu tải trùng (singleflight), tái sử dụng phiên và bể bộ đệm, tách cache đĩa khỏi GPU, giới hạn bộ nhớ và giải phóng LRU phiên nhàn rỗi không ảnh hưởng tác vụ đang chạy, phục hồi có giới hạn khi thiếu VRAM/mất GPU sang CPU. Đã kiểm thử đơn vị đa luồng với backend mô phỏng.
+- [ ] Tích hợp runtime AI thật (ONNX Runtime / DirectML) tải và làm nóng model ở luồng nền, đo truyền CPU–GPU và tải lại thực tế trên Windows x64.
+- [x] Ưu tiên bản xem trước mới nhất khi kéo thanh chỉnh, chuyển ảnh và xuất hàng loạt: hợp nhất bản xem trước theo mã phiên bản (`web/scheduler.mjs`), xuất hàng loạt chạy nền không khóa giao diện và nhường giữa các dải xử lý ảnh (`drawAsync`) cùng ưu tiên đọc ảnh trong Rust (`media.rs`), hỗ trợ tạm dừng/tiếp tục. Đã kiểm thử đơn vị JS và `cargo check --tests` Windows x64.
+- [ ] Kiểm thử thiếu VRAM, mất GPU và chuyển sang CPU khi hỗ trợ trên phần cứng Windows thật, bảo toàn chỉnh sửa và hàng đợi.
 - [ ] Đo lần tải đầu, lần dùng lại, độ trễ p95, khung hình bị bỏ, bộ nhớ đỉnh và tốc độ xuất trên các nhóm phần cứng Windows.
 - [ ] Xác lập ngưỡng hiệu năng theo tính năng và cấu hình máy, đối chiếu chất lượng ảnh xuất và đo với LK Magic trên tác vụ tương đương.
 
@@ -80,18 +82,20 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 
 ## Cập nhật bắt buộc
 
+- [x] Ghi [đặc tả dọn dẹp sau cập nhật](../.agent/update-cleanup.md) yêu cầu mọi bản cập nhật dọn sạch file, gói/model cũ, file tạm và thư mục thừa, không làm phình dung lượng máy.
 - [x] Kiểm tra phiên bản khi mở, khi trở lại giao diện và khi gia hạn phiên cấp phép (tối đa 15 phút).
 - [x] Khóa giao diện khi có bản mới hoặc khi kiểm tra thất bại, cho phép thử lại.
 - [x] Tích hợp Tauri Updater để xác minh chữ ký, cài tại chỗ và khởi động lại.
+- [x] Cài đặt dọn dẹp tự động bộ nhớ đệm gói màu, model cũ, thư mục tạm `updates/` và thư mục rỗng (`pk-photo-core::cleanup`) sau khi xác minh gói hoạt động; không đi theo symlink/reparse point và giữ nguyên dữ liệu người dùng. Đã kiểm thử đơn vị lõi Rust và bổ sung bước kiểm tra trong `installer-smoke.ps1`.
 - [ ] Tạo và sao lưu cặp khóa updater, cấu hình biến và secrets cho workflow.
 - [x] Lưu cài đặt chỉnh ảnh, ảnh đang chọn và hàng đợi cục bộ, phục hồi khi mở lại nếu còn file nguồn.
 - [ ] Xác minh khôi phục sau cập nhật thật, mất điện hoặc đầy dung lượng.
-- [ ] Thử nâng cấp từ bản cũ trên Windows và hai kiến trúc Mac mà không gỡ ứng dụng.
+- [ ] Thử nâng cấp từ bản cũ trên Windows và hai kiến trúc Mac mà không gỡ ứng dụng, đối chiếu cây thư mục cài đặt và dữ liệu ứng dụng đảm bảo không còn file/thư mục thừa.
 - [ ] Kiểm thử mất mạng, chữ ký sai, tải gián đoạn và cache hỏng.
 
 ## Kiểm thử
 
-- [x] Chạy 8 kiểm thử giao diện và màu, 5 kiểm thử đóng gói, 6 kiểm thử dịch vụ key, 4 kiểm thử lõi Rust.
+- [x] Chạy 10 kiểm thử giao diện/màu/lập lịch, 5 kiểm thử đóng gói, 6 kiểm thử dịch vụ key, 17 kiểm thử lõi Rust.
 - [x] Chạy rust-anything diff trên safeName và stem với cầu nối thử nghiệm, khớp 272/272 ca.
 - [x] Đo riêng bước ghi 24 JPEG và vòng lặp chỉnh màu 24 MP, xem [báo cáo](performance.md).
 - [x] Kiểm tra giao diện, nhập hai ảnh, preset, xuất JPEG và khóa cập nhật trong Chromium với Tauri mô phỏng.
