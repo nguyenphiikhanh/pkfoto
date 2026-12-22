@@ -1,0 +1,21 @@
+# PK-Foto Windows x64 release
+
+Windows x64 is the first release target. Use Node.js 22.14 or newer, Rust stable with the MSVC toolchain, Windows SDK, Visual Studio C++ Build Tools and WebView2.
+
+## Build and stage
+
+1. Set public HTTPS origins in `PK_CDN` and `PK_LICENSE_URL`. Use lowercase DNS names without credentials, paths, query strings or trailing slashes. Configure `PK_PUBLIC_KEY` with the updater public key. Supply `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` as secrets on the signing runner. Do not expose R2 write credentials to the app.
+2. Run the manual **Desktop** workflow. The default builds only Windows x64. For a local Windows build run `npm ci`, `npm test`, `node scripts/installer.test.mjs` and `npm run build`.
+3. The Windows job installs the generated NSIS package on a disposable runner using a preloaded color pack. Its summary records installer bytes, installed directory bytes and pack bytes. This test excludes network transfers, shared WebView2 files and AI assets. It does not exercise online activation.
+4. The stage job collects the output as the **r2** artifact. For local staging copy the installer and its matching `.exe.sig` from `src-tauri/target/release/bundle/nsis/` into a clean `artifacts/windows-x86_64/`. Run `node scripts/stage.mjs`. The output is in `cdn/`. Exclude `dev.json`, stale releases and old manifests when publishing from a local working directory.
+5. Before distributing to users, configure and verify Windows Authenticode signing. The updater signature is a separate mechanism. Run Windows integration tests, then publish the hash-named color pack and versioned release directory. Verify both URLs and publish `latest.json` last. Bypass CDN caching for the manifest. Keep older pack objects available to existing installs. Staging alone does not publish anything.
+
+## Installation and recovery
+
+The per-user NSIS [post-install hook](../src-tauri/windows/installer-hooks.nsh) calls the installed binary with `--prepare-packs`. It waits for the same Rust loader used at startup. The loader checks the pinned SHA-256 digest and caches the pack in the local app data directory. A network or validation error leaves installation intact. Startup retries and the editor remains locked until required data is valid. The hook runs during fresh installs and updater installs. See the [Tauri NSIS installer template](https://github.com/tauri-apps/tauri/blob/dev/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi) for the hook location and executable path.
+
+Before release, test a fresh Windows user with an empty cache against a staging CDN. Confirm the expected pack is downloaded during installation and re-used at startup. Test a corrupt cache, a mismatched CDN object, an offline install followed by online recovery, and an in-place upgrade with a new pack. Record actual network bytes, including the WebView2 bootstrapper if needed.
+
+## Optional macOS builds
+
+Enable `include_macos` to also build both Mac targets. Use `node scripts/stage.mjs --include-macos` for equivalent local staging with both Mac artifact directories present. These builds read `latest-macos.json`, so Windows-only releases leave the Mac update stream intact. The NSIS installer hook is specific to Windows.

@@ -1,0 +1,9 @@
+[package]
+name = "pk-photo-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["bmp","tiff","png"] }

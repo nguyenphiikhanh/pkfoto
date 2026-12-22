@@ -1,7 +1,12 @@
+mod license;
+mod media;
+#[cfg(windows)]
+mod raw;
 #[cfg(not(debug_assertions))]
 use sha2::{Digest, Sha256};
-use std::{fs, io::Write, path::PathBuf, sync::Mutex, time::Duration};
 #[cfg(not(debug_assertions))]
+use std::{fs, io::Write};
+use std::{path::PathBuf, sync::Mutex, time::Duration};
 use tauri::Manager;
 use tauri::State;
 use tauri_plugin_updater::UpdaterExt;
@@ -9,7 +14,9 @@ use tauri_plugin_updater::UpdaterExt;
 #[derive(Default)]
 struct Session {
     ready: bool,
-    output: Option<PathBuf>,
+    catalog: Option<media::Catalog>,
+    checked: Option<std::time::Instant>,
+    output: Option<media::Destination>,
 }
 type Shared<'a> = State<'a, Mutex<Session>>;
 fn err(e: impl std::fmt::Display) -> String {
@@ -32,8 +39,14 @@ async fn check_version(
         .map_err(err)?
         .check()
         .await;
-    if !matches!(result, Ok(None)) {
-        state.lock().map_err(err)?.ready = false;
+    {
+        let mut session = state.lock().map_err(err)?;
+        if matches!(result, Ok(None)) {
+            session.checked = Some(std::time::Instant::now());
+        } else {
+            session.checked = None;
+            session.ready = false;
+        }
     }
     if let Some(update) = result.map_err(err)? {
         if install {
@@ -49,13 +62,13 @@ async fn check_version(
 }
 
 #[cfg(debug_assertions)]
-async fn colors(_: &tauri::AppHandle) -> Result<String, String> {
+async fn colors(_: PathBuf) -> Result<String, String> {
     Ok(include_str!("../../cdn/dev.json").to_owned())
 }
 #[cfg(not(debug_assertions))]
-async fn colors(app: &tauri::AppHandle) -> Result<String, String> {
+async fn colors(root: PathBuf) -> Result<String, String> {
     let hash = env!("PK_PACK_HASH");
-    let root = app.path().app_local_data_dir().map_err(err)?.join("packs");
+
     fs::create_dir_all(&root).map_err(err)?;
     let path = root.join(hash);
     let valid = |b: &[u8]| format!("{:x}", Sha256::digest(b)) == hash;
@@ -86,84 +99,41 @@ async fn colors(app: &tauri::AppHandle) -> Result<String, String> {
     if !valid(&data) {
         return Err("Invalid pack digest".into());
     }
-    fs::write(path, &data).map_err(err)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(root).map_err(err)?;
+    tmp.write_all(&data).map_err(err)?;
+    tmp.persist(path).map_err(err)?;
     String::from_utf8(data).map_err(err)
 }
 
 #[tauri::command]
 async fn initialize(app: tauri::AppHandle, state: Shared<'_>) -> Result<Option<String>, String> {
-    if check_version(app.clone(), state.clone(), false).await? {
+    // The UI already checked updates immediately before activation.
+    let recent = state
+        .lock()
+        .map_err(err)?
+        .checked
+        .is_some_and(|t| t.elapsed() < Duration::from_secs(30));
+    if !recent && check_version(app.clone(), state.clone(), false).await? {
         return Ok(None);
     }
-    let data = colors(&app).await?;
+    license::require()?;
+    let data = colors(app.path().app_local_data_dir().map_err(err)?.join("packs")).await?;
+    license::require()?;
     state.lock().map_err(err)?.ready = true;
     Ok(Some(data))
 }
-#[tauri::command]
-async fn choose_output(state: Shared<'_>) -> Result<bool, String> {
-    if !state.lock().map_err(err)?.ready {
-        return Err("Unavailable".into());
-    }
-    let dir = rfd::AsyncFileDialog::new()
-        .pick_folder()
-        .await
-        .map(|p| p.path().to_owned());
-    let ok = dir.is_some();
-    state.lock().map_err(err)?.output = dir;
-    Ok(ok)
-}
-#[tauri::command]
-fn export(state: Shared<'_>, request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
-        return Err("Invalid body".into());
-    };
-    if !data.starts_with(&[255, 216, 255]) {
-        return Err("Expected JPEG".into());
-    }
-    let name = request
-        .headers()
-        .get("x-name")
-        .ok_or("Missing name")?
-        .to_str()
-        .map_err(err)?;
-    let bytes = name.as_bytes();
-    if bytes.len() > 512 || !bytes.iter().all(u8::is_ascii_hexdigit) {
-        return Err("Invalid name".into());
-    }
-    let decoded = bytes
-        .chunks_exact(2)
-        .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap())
-        .collect();
-    let stem: String = String::from_utf8(decoded)
-        .map_err(err)?
-        .chars()
-        .filter(|c| c.is_alphanumeric() || " _-".contains(*c))
-        .take(55)
-        .collect();
-    let session = state.lock().map_err(err)?;
-    if !session.ready {
-        return Err("Unavailable".into());
-    }
-    let dir = session.output.as_ref().ok_or("Select a folder")?;
-    for i in 1..=9999 {
-        let path = dir.join(format!("PK-{}-{i}.jpg", stem.trim()));
-        match fs::File::create_new(&path) {
-            Ok(mut f) => {
-                if let Err(e) = f.write_all(data) {
-                    drop(f);
-                    let _ = fs::remove_file(path);
-                    return Err(err(e));
-                }
-                return Ok(());
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(err(e)),
-        }
-    }
-    Err("Too many copies".into())
-}
-
 pub fn run() {
+    #[cfg(all(windows, not(debug_assertions)))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--prepare-packs")) {
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+            std::process::exit(1)
+        };
+        let root = PathBuf::from(local)
+            .join("app.pkfoto.desktop")
+            .join("packs");
+        let result = tauri::async_runtime::block_on(colors(root));
+        std::process::exit(if result.is_ok() { 0 } else { 1 });
+    }
     let builder = tauri::Builder::default();
     #[cfg(not(debug_assertions))]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
@@ -172,8 +142,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             initialize,
             check_version,
-            choose_output,
-            export
+            license::authorize,
+            media::choose_images,
+            media::read_image,
+            media::clear_images,
+            media::choose_output,
+            media::export
         ])
         .run(tauri::generate_context!())
         .expect("PK-Foto startup failed");

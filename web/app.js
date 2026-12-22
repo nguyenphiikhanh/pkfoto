@@ -1,36 +1,74 @@
+import { profile, library } from "./references.mjs";
 import * as locales from "./text.mjs";
-import { defaults, adjust } from "./edit.mjs";
+import { defaults, draw, mutate, move, region, full } from "./edit.mjs";
+import { access } from "./access.mjs";
 const $ = (id) => document.getElementById(id);
 const { invoke } = window.__TAURI__.core;
 const main = document.querySelector("main"),
   dialog = document.querySelector("dialog"),
   canvas = document.querySelector("canvas");
-const keys = ["light", "contrast", "sat"];
+const sliders = ["light", "contrast", "sat"];
+const sessionKey = "pk-editor-v1";
 let photos = [],
   current,
   preview,
   luts,
   lang,
-  presets = JSON.parse(localStorage.presets || "[]"),
-  busy = false,
-  checking = false;
-for (const key of keys) {
-  $("sliders").insertAdjacentHTML(
-    "beforeend",
-    '<label for="' +
-      key +
-      '"><span data-t="' +
-      key +
-      '"></span><output id="' +
-      key +
-      'Value"></output></label><input type="range" id="' +
-      key +
-      '" min="-100" max="100" value="0">',
-  );
-  $(key).oninput = () => {
-    current.settings[key] = +$(key).value;
-    render();
-  };
+  queue,
+  mode,
+  drag,
+  frame,
+  guard,
+  slider,
+  loaded = false,
+  busy = false;
+const presets = JSON.parse(localStorage.presets || "[]");
+
+function message(text) {
+  $("status").textContent = text;
+}
+function persist() {
+  try {
+    if (!photos.length) {
+      localStorage.removeItem(sessionKey);
+      return true;
+    }
+    // Only opaque source IDs and edit metadata are stored. Keep image bytes in their original files.
+    localStorage.setItem(
+      sessionKey,
+      JSON.stringify({
+        photos: photos.map(({ id, name, settings }) => ({
+          id,
+          name,
+          settings,
+        })),
+        current: current?.id,
+        queue,
+      }),
+    );
+    return true;
+  } catch {
+    message(lang.savedError);
+    return false;
+  }
+}
+function initialize(colors) {
+  luts = colors;
+  if (!loaded) {
+    loaded = true;
+    refreshLibrary();
+    const saved = JSON.parse(localStorage.getItem(sessionKey) || "null");
+    if (saved) {
+      saved.photos.forEach(append);
+      queue = saved.queue;
+      select(photos.find((p) => p.id === saved.current) || photos[0]);
+    }
+  }
+  render();
+}
+function showQueue() {
+  $("resume").hidden = !queue;
+  if (queue) $("resume").textContent = lang.resume + " · " + queue.jobs.length;
 }
 function options() {
   $("presets").replaceChildren(
@@ -43,45 +81,155 @@ function options() {
 function language(code) {
   lang = locales[code] || locales.en;
   document.documentElement.lang = code;
-  $("language").value = code;
+  $("dialogLanguage").value = $("language").value = code;
   document
     .querySelectorAll("[data-t]")
     .forEach((el) => (el.textContent = lang[el.dataset.t]));
   options();
+  showQueue();
+  tool(mode);
+  guard?.refresh();
+  displayReferences();
 }
-language(localStorage.language || "en");
-$("language").onchange = () =>
-  language((localStorage.language = $("language").value));
+$("language").onchange = $("dialogLanguage").onchange = (e) =>
+  language((localStorage.language = e.target.value));
+
 function render() {
-  const settings = current?.settings || defaults();
-  $("look").selectedIndex = settings.look;
-  for (const k of keys) $(k + "Value").value = $(k).value = settings[k];
+  const s = current?.settings || defaults();
+  $("matching").textContent = s.matching?.name || "";
+  $("look").selectedIndex = s.matching ? 4 : s.look;
+  $("addRef").disabled = !preview;
+  for (const button of $("refs").querySelectorAll(".match"))
+    button.disabled = !preview;
+  for (const key of sliders) $(key + "Value").value = $(key).value = s[key];
   for (const el of document.querySelectorAll(
-    "aside input,aside select,aside button",
+    "aside input,aside select,aside button,#tools button",
   ))
     el.disabled = !current;
+  $("face").disabled = !preview;
+  $("clear").disabled = !photos.length;
+  $("undo").disabled = !current?.undo.length;
+  $("redo").disabled = !current?.redo.length;
+  $("unmask").hidden = !s.mask;
+  $("uncrop").hidden = !s.crop;
   canvas.hidden = !preview;
   $("empty").hidden = !!current;
-  if (preview) draw(canvas, preview, settings, 1500);
+  showQueue();
+  cancelAnimationFrame(frame);
+  if (preview)
+    frame = requestAnimationFrame(() => {
+      try {
+        draw(
+          canvas,
+          preview,
+          current.settings,
+          luts,
+          1500,
+          $("format").value === "jpg",
+        );
+      } catch {
+        message(lang.bad);
+      }
+    });
 }
-function draw(target, img, s, max = Infinity) {
-  const scale = Math.min(
-    1,
-    max / Math.max(img.naturalWidth, img.naturalHeight),
-  );
-  target.width = Math.max(1, Math.round(img.naturalWidth * scale));
-  target.height = Math.max(1, Math.round(img.naturalHeight * scale));
-  const ctx = target.getContext("2d", { willReadFrequently: true });
-  ctx.fillStyle = "white";
-  ctx.fillRect(0, 0, target.width, target.height);
-  ctx.drawImage(img, 0, 0, target.width, target.height);
-  const pixels = ctx.getImageData(0, 0, target.width, target.height);
-  adjust(pixels.data, s, luts[s.look]);
-  ctx.putImageData(pixels, 0, 0);
+function update(changes, merge = false) {
+  mutate(current, { ...current.settings, ...changes }, merge);
+  render();
+  persist();
 }
-async function load(file) {
+for (const key of sliders) {
+  const input = document.createElement("input"),
+    label = document.createElement("label"),
+    output = document.createElement("output"),
+    name = document.createElement("span");
+  name.dataset.t = key;
+  input.type = "range";
+  input.min = -100;
+  input.max = 100;
+  input.id = key;
+  label.htmlFor = key;
+  output.id = key + "Value";
+  label.append(name, output);
+  $("sliders").append(label, input);
+  input.oninput = () => {
+    update({ [key]: +input.value }, slider === key);
+    slider = key;
+  };
+  input.onchange = input.onblur = () => {
+    slider = null;
+  };
+}
+function tool(value) {
+  mode = value;
+  drag = null;
+  $("region").hidden = true;
+  $("hint").textContent = mode ? lang[mode + "Hint"] : "";
+  canvas.classList.toggle("selecting", !!mode);
+  for (const type of ["crop", "mask"])
+    $(type).setAttribute("aria-pressed", String(mode === type));
+}
+for (const type of ["crop", "mask"]) {
+  $(type).onclick = () => tool(mode === type ? null : type);
+  $("un" + type).onclick = () => {
+    tool(null);
+    update({ [type]: null });
+  };
+}
+for (const direction of ["undo", "redo"])
+  $(direction).onclick = () => {
+    tool(null);
+    move(current, direction);
+    render();
+    persist();
+  };
+window.addEventListener("keydown", (e) => {
+  if (main.inert || !current) return;
+  if (e.key === "Escape") return tool(null);
+  if (!(e.ctrlKey || e.metaKey) || !["z", "y"].includes(e.key.toLowerCase()))
+    return;
+  e.preventDefault();
+  $(e.shiftKey || e.key.toLowerCase() === "y" ? "redo" : "undo").click();
+});
+function point(e) {
+  const box = canvas.getBoundingClientRect();
+  const clamp = (v) => Math.max(0, Math.min(1, v));
+  return {
+    x: clamp((e.clientX - box.left) / box.width),
+    y: clamp((e.clientY - box.top) / box.height),
+  };
+}
+canvas.onpointerdown = (e) => {
+  if (!mode || e.button !== 0) return;
+  drag = point(e);
+  canvas.setPointerCapture(e.pointerId);
+};
+canvas.onpointermove = (e) => {
+  if (!drag) return;
+  const area = region(drag, point(e)),
+    box = canvas.getBoundingClientRect(),
+    parent = canvas.parentNode.getBoundingClientRect();
+  $("region").hidden = false;
+  Object.assign($("region").style, {
+    left: box.left - parent.left + area.x * box.width + "px",
+    top: box.top - parent.top + area.y * box.height + "px",
+    width: area.w * box.width + "px",
+    height: area.h * box.height + "px",
+    borderRadius: mode === "mask" ? "50%" : "0",
+  });
+};
+canvas.onpointerup = (e) => {
+  if (!drag) return;
+  const area = region(drag, point(e), current.settings.crop || full);
+  if (area.w * preview.naturalWidth >= 1 && area.h * preview.naturalHeight >= 1)
+    update({ [mode]: area });
+  tool(null);
+};
+canvas.onpointercancel = () => tool(null);
+
+async function load(id) {
+  const bytes = await invoke("read_image", { id });
   const img = new Image(),
-    url = URL.createObjectURL(file);
+    url = URL.createObjectURL(new Blob([bytes]));
   try {
     img.src = url;
     await img.decode();
@@ -93,51 +241,72 @@ async function load(file) {
 async function select(photo) {
   current = photo;
   preview = null;
+  slider = null;
+  tool(null);
+  message("");
   render();
-  $("status").textContent = "";
+  persist();
   for (const p of photos) p.button.classList.toggle("active", p === photo);
   if (!photo) return;
   try {
-    const img = await load(photo.file);
+    const img = await load(photo.id);
     if (current === photo) {
       preview = img;
       render();
     }
-  } catch {
-    if (current === photo) $("status").textContent = lang.bad;
+  } catch (e) {
+    if (current === photo && !guard.failure(e)) message(lang.bad);
   }
 }
-$("add").onclick = $("empty").onclick = () => $("files").click();
-$("files").onchange = () => {
-  const start = photos.length;
-  for (const file of $("files").files) {
-    const button = document.createElement("button"),
-      photo = { file, button, settings: defaults() };
-    button.textContent = file.name;
-    button.onclick = () => select(photo);
-    photos.push(photo);
-    $("list").append(button);
+function append({ id, name, settings = defaults() }) {
+  const button = document.createElement("button"),
+    photo = { id, name, button, settings, undo: [], redo: [] };
+  button.textContent = name;
+  button.onclick = () => select(photo);
+  photos.push(photo);
+  $("list").append(button);
+}
+async function task(action) {
+  if (busy || main.inert) return;
+  busy = main.inert = true;
+  try {
+    await action();
+  } catch (e) {
+    if (!guard.failure(e)) message(lang.bad);
+  } finally {
+    busy = false;
+    main.inert = dialog.open;
   }
-  $("files").value = "";
-  if (photos[start]) select(photos[start]);
-};
-$("clear").onclick = () => {
-  if (confirm(lang.confirm)) {
+}
+$("add").onclick = $("empty").onclick = () =>
+  task(async () => {
+    const files = await invoke("choose_images");
+    if (!files?.length) return;
+    const index = photos.length;
+    files.forEach(append);
+    await select(photos[index]);
+  });
+$("clear").onclick = () =>
+  task(async () => {
+    if (!confirm(lang.confirm)) return;
+    await invoke("clear_images");
     photos = [];
+    queue = null;
     $("list").replaceChildren();
     select(null);
-  }
-};
-$("look").onchange = () => {
-  current.settings.look = $("look").selectedIndex;
-  render();
-};
+  });
+$("look").onchange = () =>
+  update({ look: $("look").selectedIndex, matching: null });
+$("format").onchange = render;
 $("apply").onclick = () => {
-  for (const photo of photos) photo.settings = { ...current.settings };
+  const settings = current.settings;
+  for (const photo of photos)
+    if (photo !== current) mutate(photo, { ...settings });
+  persist();
 };
 $("reset").onclick = () => {
-  current.settings = defaults();
-  render();
+  tool(null);
+  update(defaults());
 };
 $("save").onclick = () => {
   presets.push({ ...current.settings });
@@ -146,83 +315,168 @@ $("save").onclick = () => {
   $("presets").selectedIndex = presets.length;
 };
 $("presets").onchange = () => {
-  if ($("presets").value) {
-    current.settings = { ...presets[$("presets").value] };
-    render();
-  }
+  if ($("presets").value)
+    update({ ...defaults(), ...presets[$("presets").value] });
 };
 $("remove").onclick = () => {
-  if ($("presets").value) {
-    presets.splice(+$("presets").value, 1);
-    localStorage.presets = JSON.stringify(presets);
-    options();
-  }
+  if (!$("presets").value) return;
+  presets.splice(+$("presets").value, 1);
+  localStorage.presets = JSON.stringify(presets);
+  options();
 };
-$("export").onclick = async () => {
-  busy = true;
-  main.inert = true;
-  let count = 0;
+
+async function exportOne({ id, name, settings }, format, face = false) {
+  const jpeg = format === "jpg";
+  const out = document.createElement("canvas");
+  draw(out, await load(id), settings, luts, Infinity, jpeg);
+  const blob = await new Promise((resolve) =>
+    out.toBlob(resolve, jpeg ? "image/jpeg" : "image/png", 0.95),
+  );
+  out.width = 0;
+  const stem = Array.from(
+    new TextEncoder().encode(name.replace(/\.[^.]+$/, "")),
+    (b) => b.toString(16).padStart(2, "0"),
+  ).join("");
+  const headers = {
+    "x-name": stem,
+    "x-source": id,
+    "x-format": format,
+  };
+  if (face) headers["x-face-mau"] = "1";
+  await invoke("export", await blob.arrayBuffer(), { headers });
+}
+$("face").onclick = () =>
+  task(async () => {
+    if (!(await invoke("choose_output", { source: false, subfolder: false })))
+      return;
+    try {
+      await exportOne(current, "jpg", true);
+      message(lang.done + " · JPEG");
+    } catch (e) {
+      if (!guard.failure(e)) message(lang.failure);
+    }
+  });
+async function batch(resume) {
+  if (queue && !resume && !confirm(lang.replace)) return;
+  const next = resume
+    ? queue
+    : {
+        format: $("format").value,
+        destination: $("destination").value,
+        jobs: photos.map(({ id, name, settings }) => ({ id, name, settings })),
+      };
+  const source = next.destination === "source";
+  if (
+    !(await invoke("choose_output", {
+      source,
+      subfolder: next.destination !== "folder",
+    }))
+  )
+    return;
+  queue = next;
+  const total = queue.jobs.length;
+  showQueue();
+  if (!persist()) return;
   try {
-    if (!(await invoke("choose_output"))) return;
-    for (const { file, settings } of photos) {
-      $("status").textContent = count + 1 + " / " + photos.length;
-      const out = document.createElement("canvas");
-      draw(out, await load(file), settings);
-      const blob = await new Promise((resolve) =>
-        out.toBlob(resolve, "image/jpeg", 0.95),
-      );
-      out.width = 0;
-      const name = Array.from(
-        new TextEncoder().encode(file.name.replace(/\.[^.]+$/, "")),
-        (b) => b.toString(16).padStart(2, "0"),
-      ).join("");
-      await invoke("export", await blob.arrayBuffer(), {
-        headers: { "x-name": name },
+    while (queue.jobs.length) {
+      if (dialog.open) return;
+      message(total - queue.jobs.length + 1 + " / " + total);
+      await exportOne(queue.jobs[0], queue.format);
+      queue.jobs.shift();
+      if (!queue.jobs.length) queue = null;
+      showQueue();
+      if (!persist()) return;
+      if (!queue) break;
+    }
+    message(lang.done + " " + total);
+  } catch (e) {
+    if (!guard.failure(e))
+      message(lang.failure + " " + (total - queue.jobs.length) + "/" + total);
+  }
+}
+$("export").onclick = () => task(() => batch(false));
+$("resume").onclick = () => task(() => batch(true));
+
+let references = [];
+function sample(settings) {
+  const thumbnail = document.createElement("canvas");
+  draw(thumbnail, preview, settings, luts, 200);
+  const bytes = thumbnail
+    .getContext("2d")
+    .getImageData(0, 0, thumbnail.width, thumbnail.height).data;
+  return { colors: profile(bytes), thumbnail };
+}
+function displayReferences() {
+  $("refs").replaceChildren();
+  for (const ref of references) {
+    const row = document.createElement("div"),
+      button = document.createElement("button"),
+      img = document.createElement("img"),
+      label = document.createElement("span"),
+      remove = document.createElement("button");
+    label.textContent = ref.name;
+    img.src = ref.thumb;
+    img.alt = "";
+    button.title = lang.match + " · " + ref.name;
+    button.className = "match";
+    button.disabled = !preview;
+    button.append(img, label);
+    button.onclick = () =>
+      task(async () => {
+        const source = sample({
+          ...defaults(),
+          crop: current.settings.crop,
+        }).colors;
+        update({
+          look: 0,
+          matching: { source, target: ref.colors, name: ref.name },
+        });
       });
-      count++;
-    }
-    $("status").textContent = lang.done + " " + count;
-  } catch {
-    $("status").textContent = lang.failure + " " + count + "/" + photos.length;
-  } finally {
-    busy = false;
-    main.inert = dialog.open;
-  }
-};
-dialog.oncancel = (e) => e.preventDefault();
-function gate(text, action) {
-  main.inert = true;
-  if (!dialog.open) dialog.showModal();
-  $("notice").textContent = lang[text];
-  $("action").hidden = !action;
-  if (action) {
-    $("action").textContent = lang[action];
-    $("action").onclick = () => start(action === "install");
+    remove.textContent = "×";
+    remove.title = lang.remove + " · " + ref.name;
+    remove.setAttribute("aria-label", remove.title);
+    remove.onclick = () =>
+      task(async () => {
+        try {
+          await library.remove(ref.id);
+          await refreshLibrary();
+        } catch {
+          message(lang.libraryError);
+        }
+      });
+    row.append(button, remove);
+    $("refs").append(row);
   }
 }
-async function start(install = false, periodic = false) {
-  if (checking || busy) return;
-  checking = true;
+async function refreshLibrary() {
   try {
-    if (!periodic) gate("wait");
-    if (install || periodic) {
-      if (await invoke("check_version", { install }))
-        return gate("update", "install");
-      if (periodic) return;
-    }
-    const result = await invoke("initialize");
-    if (!result) return gate("update", "install");
-    luts = JSON.parse(result);
-    render();
-    dialog.close();
-    main.inert = false;
+    references = (await library.list()).reverse();
+    displayReferences();
   } catch {
-    gate("error", "retry");
-  } finally {
-    checking = false;
+    message(lang.libraryError);
   }
 }
-start();
-setInterval(() => {
-  if (!dialog.open) start(false, true);
-}, 900000);
+$("addRef").onclick = () =>
+  task(async () => {
+    const { colors, thumbnail } = sample(current.settings);
+    const thumb = thumbnail.toDataURL("image/jpeg", 0.87);
+    if (references.length >= 300) return message(lang.fullLibrary);
+    try {
+      if (!references.some((r) => r.thumb === thumb)) {
+        await library.save({
+          thumb,
+          colors,
+          name: current.name
+            .normalize("NFC")
+            .replace(/\.[^.]+$/, "")
+            .slice(0, 100),
+        });
+        await refreshLibrary();
+      }
+      message(lang.saved);
+    } catch {
+      message(lang.libraryError);
+    }
+  });
+language(localStorage.language || "en");
+guard = access({ language: () => lang, initialize, busy: () => busy });

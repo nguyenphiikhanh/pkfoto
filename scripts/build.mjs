@@ -1,25 +1,9 @@
 import { digest } from "./pack.mjs";
 import { spawnSync } from "node:child_process";
-const {
-  PK_CDN: url,
-  PK_PUBLIC_KEY: pubkey,
-  TAURI_SIGNING_PRIVATE_KEY: key,
-} = process.env;
-if (!url || !/^https:\/\/[\w.-]+$/.test(url) || !pubkey || !key)
-  throw Error("Missing HTTPS CDN origin or signing keys");
-process.env.PK_PACK_HASH = digest;
-const config = {
-  bundle: { createUpdaterArtifacts: true },
-  plugins: {
-    updater: {
-      pubkey: pubkey.trim(),
-      endpoints: [url + "/latest.json"],
-      windows: { installMode: "passive" },
-    },
-  },
-};
-const target = { win32: "nsis", darwin: "app,dmg" }[process.platform];
-if (!target) throw Error("Build on Windows or macOS");
+import { buildConfig } from "./installer.mjs";
+
+const config = buildConfig(process.platform, process.env);
+const target = process.platform === "win32" ? "nsis" : "app,dmg";
 const result = spawnSync(
   process.execPath,
   [
@@ -30,6 +14,7 @@ const result = spawnSync(
     "--config",
     JSON.stringify(config),
   ],
-  { stdio: "inherit" },
+  { stdio: "inherit", env: { ...process.env, PK_PACK_HASH: digest } },
 );
-process.exit(result.status ?? 1);
+if (result.error) throw result.error;
+process.exitCode = result.status ?? 1;

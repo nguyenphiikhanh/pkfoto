@@ -6,7 +6,11 @@
 - Bind each key to one machine. Reject a different machine even if it submits the correct key.
 - Enforce expiration. An expired key cannot authorize new work. Do not delete user files or edits when access is locked.
 
-## Proposed design, pending product approval
+## Windows implementation status
+
+The current Windows implementation uses a user-scoped CNG credential, with a preference for a platform provider and a software fallback. The [licensing guide](../docs/licensing.md) covers the standalone Node.js and SQLite service. One license binds to one verified credential. Strict physical-device attestation and deployment remain pending. The Mac adapter is deferred.
+
+## Design defaults pending product confirmation
 
 ### Issuance and expiration
 

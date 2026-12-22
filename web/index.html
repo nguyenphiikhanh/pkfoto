@@ -5,56 +5,107 @@
   <title>PK-Foto</title>
   <link rel="stylesheet" href="style.css" />
   <header>
-    <b>PK-Foto</b><span id="status" role="status"></span
-    ><select id="language" aria-label="Language">
+    <b>PK-Foto</b><span id="status" role="status"></span>
+    <select id="language" aria-label="Language">
       <option value="en">English</option>
       <option value="vi">Tiếng Việt</option>
     </select>
   </header>
   <main inert>
     <nav>
-      <button data-t="add" class="primary" id="add"></button
-      ><input
-        id="files"
-        type="file"
-        accept="image/jpeg,image/png,image/webp"
-        multiple
-        hidden
-      />
+      <button data-t="add" class="primary" id="add"></button>
       <div id="list"></div>
       <button data-t="clear" id="clear"></button>
+      <h3 data-t="colors"></h3>
+      <button id="addRef" data-t="addRef"></button>
+      <div id="refs"></div>
     </nav>
-    <section>
-      <canvas hidden></canvas
-      ><button id="empty">
-        <strong>＋</strong><span data-t="open"></span
-        ><small>JPEG · PNG · WebP</small>
-      </button>
-    </section>
-    <aside>
-      <h3 data-t="edit"></h3>
-      <select id="look">
-        <option data-t="natural"></option>
-        <option data-t="warm"></option>
-        <option data-t="cool"></option>
-        <option data-t="rose"></option>
-      </select>
-      <div id="sliders"></div>
-      <button data-t="reset" id="reset"></button>
-      <h3 data-t="presets"></h3>
-      <select id="presets"></select>
-      <div class="row">
-        <button id="save" data-t="save"></button
-        ><button id="remove" data-t="remove"></button>
+    <article>
+      <div id="tools" class="row">
+        <button id="undo" data-t="undo"></button>
+        <button id="redo" data-t="redo"></button>
+        <button id="crop" data-t="crop"></button>
+        <button id="mask" data-t="mask"></button>
       </div>
-      <button data-t="apply" id="apply"></button>
-      <button class="primary" id="export" data-t="export"></button>
+      <section>
+        <canvas hidden></canvas>
+        <div id="region" hidden></div>
+        <button id="empty">
+          <strong>＋</strong><span data-t="open"></span
+          ><small data-t="local"></small>
+        </button>
+      </section>
+      <div id="toolsHelp">
+        <span id="hint"></span>
+        <button id="uncrop" data-t="uncrop" hidden></button>
+        <button id="unmask" data-t="unmask" hidden></button>
+      </div>
+    </article>
+    <aside>
+      <div class="stretch">
+        <div class="row">
+          <h3 data-t="edit"></h3>
+          <button data-t="reset" id="reset"></button>
+        </div>
+        <select id="look" aria-label="Profile">
+          <option data-t="natural"></option>
+          <option data-t="warm"></option>
+          <option data-t="cool"></option>
+          <option data-t="rose"></option>
+          <option id="matching" hidden disabled></option>
+        </select>
+        <div id="sliders"></div>
+        <h3 data-t="presets"></h3>
+        <select id="presets" aria-label="Presets"></select>
+        <div class="row">
+          <button id="save" data-t="save"></button>
+          <button id="remove" data-t="remove"></button>
+        </div>
+        <button data-t="apply" id="apply"></button>
+      </div>
+      <footer>
+        <select id="destination" aria-label="Destination">
+          <option value="folder" data-t="folder"></option>
+          <option value="child" data-t="child"></option>
+          <option value="source" data-t="source"></option>
+        </select>
+        <div class="row">
+          <select id="format" aria-label="Format">
+            <option value="jpg">JPEG</option>
+            <option value="png">PNG</option>
+            <option value="tif">TIFF</option>
+            <option value="bmp">BMP</option>
+          </select>
+          <button class="primary" id="export" data-t="export"></button>
+        </div>
+        <button id="face" data-t="face"></button>
+        <button id="resume" hidden></button>
+      </footer>
     </aside>
   </main>
   <dialog>
-    <b>PK-Foto</b>
-    <p id="notice"></p>
-    <button id="action" class="primary" hidden></button>
+    <div class="row">
+      <b>PK-Foto</b>
+      <select id="dialogLanguage" aria-label="Language">
+        <option value="en">English</option>
+        <option value="vi">Tiếng Việt</option>
+      </select>
+    </div>
+    <p id="notice" role="alert"></p>
+    <form hidden id="activation" autocomplete="off">
+      <label for="key" data-t="key"></label>
+      <input
+        type="password"
+        id="key"
+        placeholder="PKF-…"
+        maxlength="80"
+        required
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <button type="submit" data-t="activate" class="primary"></button>
+    </form>
+    <button id="action" hidden></button>
   </dialog>
   <script type="module" src="app.js"></script>
 </html>

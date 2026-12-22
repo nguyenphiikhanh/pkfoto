@@ -1,18 +1,18 @@
 name: Desktop
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      include_macos:
+        description: Build both macOS targets in addition to Windows x64
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   build:
     strategy:
       matrix:
-        include:
-          - os: windows-latest
-            name: windows-x86_64
-          - os: macos-15
-            name: darwin-aarch64
-          - os: macos-15-intel
-            name: darwin-x86_64
+        include: ${{ fromJSON(inputs.include_macos && '[{"os":"windows-latest","name":"windows-x86_64"},{"os":"macos-15","name":"darwin-aarch64"},{"os":"macos-15-intel","name":"darwin-x86_64"}]' || '[{"os":"windows-latest","name":"windows-x86_64"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -22,12 +22,26 @@ jobs:
       - run: rustup update stable
       - run: npm ci
       - run: npm test
+      - run: node scripts/installer.test.mjs
+      - run: node license-service/service.test.mjs
+      - run: cargo test --locked --manifest-path src-tauri/photo-core/Cargo.toml
+      - name: Check Windows device credentials
+        if: runner.os == 'Windows'
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml license::
       - run: npm run build
         env:
           PK_CDN: ${{ vars.PK_CDN }}
+          PK_LICENSE_URL: ${{ vars.PK_LICENSE_URL }}
           PK_PUBLIC_KEY: ${{ vars.PK_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Verify NSIS installation with cached color profiles
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          PK_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/installer-smoke.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
@@ -47,7 +61,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - run: node scripts/stage.mjs
+      - run: node scripts/stage.mjs ${{ inputs.include_macos && '--include-macos' || '' }}
         env:
           PK_CDN: ${{ vars.PK_CDN }}
       - uses: actions/upload-artifact@v4

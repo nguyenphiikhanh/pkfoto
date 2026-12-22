@@ -18,3 +18,5 @@ node_modules/
 *.cube
 src-tauri/icons/android/
 src-tauri/icons/ios/
+
+src-tauri/photo-core/target/

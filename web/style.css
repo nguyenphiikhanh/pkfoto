@@ -149,3 +149,171 @@ dialog {
 dialog::backdrop {
   background: #101114ef;
 }
+article {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  background: #101114;
+}
+section {
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+#tools {
+  margin: 14px auto 0;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+#tools button {
+  flex: none;
+  white-space: nowrap;
+  font-size: 13px;
+  padding: 7px 10px;
+}
+#tools [aria-pressed="true"] {
+  color: var(--accent);
+  border-color: currentColor;
+}
+canvas {
+  touch-action: none;
+  background: #202126;
+}
+canvas.selecting {
+  cursor: crosshair;
+}
+#region {
+  position: absolute;
+  outline: 2px solid var(--accent);
+  box-shadow: 0 0 0 9999px #10111491;
+  pointer-events: none;
+}
+#toolsHelp {
+  color: #bbc0c7;
+  font-size: 12px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0 8px;
+}
+#toolsHelp button {
+  font-size: 12px;
+  padding: 5px 7px;
+}
+aside {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  width: 288px;
+}
+.stretch,
+footer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+}
+.stretch {
+  overflow: auto;
+  flex: 1;
+}
+footer {
+  border-top: 1px solid #393c41;
+}
+footer select {
+  font-size: 13px;
+}
+#resume {
+  color: var(--accent);
+}
+#reset {
+  margin-left: auto;
+  flex: none;
+  padding: 6px 10px;
+  white-space: nowrap;
+  font-size: 12px;
+}
+#empty {
+  padding: 32px;
+}
+#list {
+  min-height: 0;
+}
+small {
+  line-height: 1.5;
+}
+dialog {
+  width: 400px;
+}
+dialog .row {
+  justify-content: space-between;
+}
+dialog #key {
+  background: #101114;
+  border: 1px solid #464c57;
+  border-radius: 6px;
+  color: white;
+  padding: 10px;
+  font: 16px monospace;
+}
+dialog button {
+  margin-top: 12px;
+  width: 100%;
+}
+dialog p {
+  line-height: 1.5;
+}
+@media (max-height: 700px) {
+  .stretch {
+    gap: 5px;
+    padding: 9px 16px;
+  }
+  .stretch label {
+    margin-top: 1px;
+  }
+  .stretch button,
+  .stretch select {
+    padding: 5px;
+  }
+  footer {
+    gap: 5px;
+    padding: 9px 16px;
+  }
+}
+#refs {
+  max-height: 28%;
+  overflow: auto;
+}
+#refs div {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+#refs button {
+  padding: 5px;
+}
+#refs .match {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+}
+#refs img {
+  width: 34px;
+  height: 34px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+#refs span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+#face {
+  font-size: 13px;
+  padding: 7px;
+}

@@ -1,43 +1,53 @@
 # PK-Foto
 
-Bản thử nghiệm Tauri 2 cho Windows x64, macOS Intel và Apple Silicon. Kho độc lập với LK Magic. Tên định danh tạm thời là `app.pkfoto.desktop`. Xác nhận quyền sử dụng định danh trước bản phát hành đầu tiên.
+Bản thử nghiệm Tauri 2, ưu tiên **Windows x64**. macOS Intel và Apple Silicon thuộc giai đoạn sau. Client Mac hiện chưa có lớp quản lý khóa thiết bị nên chưa thể kích hoạt.
 
-## Phát triển
+- [Checklist chuyển đổi](docs/checklist.md)
+- [Danh sách chức năng, IPC và API Windows gốc](docs/windows-inventory.md)
+- [Kết quả đo và cách so sánh hiệu năng](docs/performance.md)
+- [Cấp phép trên Windows](docs/licensing.md)
+- [Đóng gói và phát hành NSIS](docs/windows-release.md)
 
-Cần Node 22, npm, Rust stable từ 1.92 và công cụ native của Tauri. Trên Windows dùng MSVC và WebView2. Trên macOS dùng Xcode Command Line Tools.
+## Chạy bản phát triển trên Windows
 
-```sh
-npm ci
+Cần Node.js 22.23 trở lên, npm, Rust stable từ 1.92, Visual Studio C++ Build Tools, Windows SDK và WebView2. Chạy từ thư mục chứa README.
+
+1. Chạy `npm ci`.
+2. Mở PowerShell, tạo key và khởi động server cục bộ theo [hướng dẫn cấp phép](docs/licensing.md). Giữ cửa sổ đó mở.
+3. Chạy `npm run dev` trong terminal thứ hai. Nhập key đã tạo. Bản dev dùng bộ màu cục bộ và bỏ qua cập nhật. Vẫn cần xác minh key.
+
+Các lệnh kiểm thử độc lập với server đang chạy, trừ kiểm thử giao diện native thủ công.
+
+```powershell
 npm test
-npm run dev
+node scripts/installer.test.mjs
+node license-service/service.test.mjs
+cargo test --locked --manifest-path src-tauri/photo-core/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml license::
 ```
 
-Chạy từ thư mục chứa README. Lệnh dev tạo bộ màu cục bộ và bỏ qua cập nhật. Khi chạy Cargo trực tiếp, chạy `npm run pack` trước. Dữ liệu trong cdn/ được tạo lại từ scripts/pack.mjs.
+Chạy `npm run pack` trước khi gọi Cargo trực tiếp trên bản debug nếu chưa chạy `npm test` hoặc `npm run dev`. Bài thử Chromium Linux tùy chọn nằm trong tests/editor-smoke.mjs, dùng playwright-core và @sparticuz/chromium, mô phỏng IPC.
 
-- web/ chứa giao diện, bộ chỉnh màu Canvas và chuỗi giao diện. Thêm ngôn ngữ trong text.mjs, danh sách chọn trong index.html và kiểm thử khóa dịch.
-- src-tauri/src/lib.rs xử lý cập nhật, tải bộ màu và xuất file vào thư mục người dùng chọn.
-- tests/ kiểm tra màu và bản dịch. scripts/ chứa công cụ đóng gói. .github/workflows/desktop.yml chạy thủ công.
-- Giữ lockfile trong Git. Không commit khóa ký, dữ liệu ảnh khách hàng, DLL, model hoặc gói CDN. Đặt tài nguyên lớn trong cdn/ và bộ cài trong artifacts/.
+## Tính năng hiện có
 
-## Phát hành
+- Nhập và xem trước JPEG, PNG, WebP, BMP, TIFF. Với RAW, Windows cần có codec WIC hỗ trợ định dạng máy ảnh. Luồng RAW hiện dùng ảnh RGBA 8 bit, chưa có quy trình phát triển RAW chuyên dụng.
+- Cắt ảnh và tạo mặt nạ elip bằng thao tác kéo. Chỉnh phơi sáng, tương phản, độ bão hòa, dùng bốn bảng màu, lưu preset, hoàn tác và làm lại.
+- Lưu tối đa 300 mẫu màu dưới dạng ảnh thu nhỏ và thống kê kênh màu trong IndexedDB. Hiệu ứng chuyển màu sử dụng thống kê RGB. Có thể xuất JPEG mẫu với hậu tố _FaceMau.
+- Xuất hàng loạt JPEG 95%, PNG, TIFF và BMP, lựa chọn thư mục đích hoặc thư mục PK-Foto cạnh ảnh gốc. Cùng tên được đánh số từ (2). Các định dạng xuất đi qua Canvas, chưa giữ metadata EXIF và chưa có quản lý ICC đầy đủ.
+- Phục hồi ảnh đang chọn, thiết lập chỉnh sửa và hàng đợi khi mở lại. Giữ file nguồn tại vị trí cũ. Lịch sử hoàn tác chỉ có trong phiên hiện tại. Khi tiếp tục xuất, chọn lại thư mục đích nếu cần. Nếu ứng dụng bị dừng sau khi ghi file và trước khi lưu tiến độ, có thể xuất thêm một bản đánh số.
+- Mặc định tiếng Anh, tùy chọn tiếng Việt. Khi thêm ngôn ngữ, cập nhật web/text.mjs, hai danh sách chọn ngôn ngữ và kiểm thử khóa dịch.
 
-1. Tăng đồng bộ version trong package.json, package-lock.json, src-tauri/Cargo.toml, Cargo.lock và tauri.conf.json. Kiểm thử trên từng hệ điều hành.
-2. Tạo cặp khóa updater một lần với `npx tauri signer generate -w ~/.tauri/pk-foto.key` trong shell hỗ trợ mở rộng dấu ngã. Sao lưu khóa riêng an toàn. Giữ nguyên cặp khóa giữa các phiên bản.
-3. Cấu hình biến PK_CDN là origin HTTPS công khai của R2, không có dấu gạch chéo cuối. PK_PUBLIC_KEY chứa nội dung file .pub. Lưu TAURI_SIGNING_PRIVATE_KEY và TAURI_SIGNING_PRIVATE_KEY_PASSWORD trong kho secrets. Không để thông tin ghi R2 trong ứng dụng.
-4. Chạy workflow Desktop hoặc `npm run build` trên từng máy đích. Khi gom thủ công đặt các file updater và .sig tương ứng, cùng DMG của Mac, vào artifacts/windows-x86_64, artifacts/darwin-aarch64 và artifacts/darwin-x86_64. Chạy `node scripts/stage.mjs` với PK_CDN.
-5. Kiểm tra chữ ký hệ điều hành, notarization macOS và cài thử. Workflow hiện chỉ ký gói updater. Tải nội dung artifact r2 lên origin, hoặc dùng cdn/ ngoại trừ dev.json. Đưa file JSON theo hash và releases/ lên trước. Kiểm tra URL rồi mới thay latest.json ở gốc. Cấu hình bỏ cache latest.json và giữ các gói cũ. Cần có manifest ngay cả cho lần phát hành đầu tiên.
-6. Thử nâng cấp từ phiên bản cũ, chữ ký sai, mất mạng và cache hỏng. Kiểm thử ảnh lớn, tên tiếng Việt, trùng tên, quyền ghi và kiểm tra ảnh sau xuất. Đo dung lượng bộ cài thực tế trước khi đặt mục tiêu dung lượng.
+## Cấu trúc và dữ liệu
 
-Bản release yêu cầu kết nối khi mở và kiểm tra lại mỗi 15 phút khi không xuất ảnh. Nếu có bản mới hoặc kiểm tra lỗi, giao diện bị khóa. Người dùng chọn cài và khởi động lại hoặc đóng app. Chỉnh sửa trong bộ nhớ mất khi khởi động lại. Preset và ngôn ngữ được lưu cục bộ. Bộ màu được tải lần mở đầu tiên, kiểm tra SHA-256 theo hash nhúng trong bản build và cache ở thư mục dữ liệu ứng dụng. Chưa có bước tải tài nguyên R2 ngay trong trình cài đặt.
+- web/ chứa trình chỉnh sửa và giao diện kích hoạt. src-tauri/src/ quản lý lệnh native, quyền sử dụng, cập nhật và đọc ảnh RAW qua WIC. src-tauri/photo-core/ chứa mã xử lý tệp dùng chung.
+- license-service/ chạy trên máy chủ riêng. Không đưa khóa bí mật, cơ sở dữ liệu hay quyền ghi R2 vào desktop.
+- scripts/ tạo gói màu, cấu hình build, manifest và công cụ đo. Giữ lockfile trong Git. cdn/, artifacts/ và thư mục target được bỏ qua.
+- Đường dẫn ảnh nằm trong photos.json ở thư mục dữ liệu cục bộ. WebView lưu ID, tên ảnh, thiết lập, preset và tiến độ. Xóa danh sách sẽ bỏ liên kết nguồn và hàng đợi, giữ ảnh gốc, preset và thư viện màu.
 
-## Phạm vi chuyển đổi
+## Điều kiện phát hành
 
-| Nhóm | Hiện có | Việc còn lại |
-| --- | --- | --- |
-| Ảnh | JPEG, PNG, WebP tùy WebView, xem trước, chỉnh phơi sáng, tương phản, bão hòa, 4 bộ màu | RAW, quản lý ICC, crop, mask, lịch sử |
-| Xuất | JPEG chất lượng 95%, xử lý tuần tự, thư mục chọn bằng hộp thoại, tránh ghi đè | Quy tắc thư mục con, EXIF, phục hồi hàng đợi, định dạng khác |
-| Preset | Lưu, dùng, xóa, áp dụng hàng loạt | Tương thích preset cũ, mặt mẫu, màu tham chiếu tùy chỉnh |
-| AI | Chưa tích hợp | Kiểm kê model, hợp đồng dữ liệu và quyền phân phối cho da, khuôn mặt, trang phục, nền và các bộ lọc |
-| Thiết bị và dịch vụ | Chưa tích hợp | SDK máy ảnh từng OS, đăng nhập, cấp phép PK-Foto, dịch vụ đám mây |
+Workflow Desktop mặc định build Windows. Cần cấu hình PK_CDN, PK_LICENSE_URL, PK_PUBLIC_KEY và bí mật ký updater. Tăng đồng bộ phiên bản package.json, lockfile, Cargo.toml và tauri.conf.json. Xác nhận định danh tạm `app.pkfoto.desktop` trước khi phát hành, đồng thời cập nhật đường dẫn cache của --prepare-packs nếu thay định danh.
 
-Đầu ra được vẽ lại trên nền trắng và không giữ metadata gốc. Ảnh rất lớn có thể vượt giới hạn Canvas. Không đóng gói mã Electron hay thư viện LK Magic. Cần xác định bản LK chuẩn và bộ ảnh đối chiếu để kiểm thử tính năng tương đương. DLL Windows cần bản tương thích macOS hoặc engine thay thế.
+Bộ cài NSIS gọi trình tải bộ màu, phần khởi động thử lại nếu cần. Bản release yêu cầu kết nối để kiểm tra cập nhật và key. Khi có bản mới, ứng dụng yêu cầu cài và khởi động lại. Không dùng bản thử với địa chỉ .invalid hoặc khóa ký tạm để phân phối.
+
+Các chức năng AI, kết nối máy ảnh, đăng nhập đám mây và tương thích preset gốc đang chờ tích hợp. DLL và model của LK Magic không được đóng gói trong PK-Foto.
