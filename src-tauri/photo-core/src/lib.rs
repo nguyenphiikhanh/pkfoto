@@ -228,6 +228,23 @@ mod tests {
         }
     }
     #[test]
+    #[cfg(windows)]
+    fn locked_destination_preserves_original_and_publishes_numbered_copy() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let original = dir.join("Ảnh cưới.png");
+        fs::write(&original, b"original").unwrap();
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&original).unwrap();
+        let png = encode(&DynamicImage::new_rgba8(4, 3), ImageFormat::Png).unwrap();
+        let copy = publish_with_metadata(dir, "Ảnh cưới", &png, Some("png"), None).unwrap();
+        assert_eq!(copy, dir.join("Ảnh cưới (2).png"));
+        drop(lock);
+        assert_eq!(fs::read(original).unwrap(), b"original");
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+    }
+
+    #[test]
     fn collision_and_formats() {
         let temp = tempfile::tempdir().unwrap();
         let dir = subfolder(temp.path()).unwrap();
@@ -332,3 +349,5 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     }
 }
+#[cfg(windows)]
+pub mod ultra;

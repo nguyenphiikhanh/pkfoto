@@ -131,6 +131,7 @@ function language(code) {
   $("tether").textContent = tetherTimer ? lang.tetherStop : lang.tether;
   tool(mode);
   guard?.refresh();
+  renderPack(lastPack);
   displayReferences();
 }
 $("language").onchange = $("dialogLanguage").onchange = (e) =>
@@ -301,7 +302,7 @@ $("autoFace").onclick = () =>
   task(async () => {
     if (!preview || !current) return;
     const sampleCanvas = document.createElement("canvas");
-    const scale = Math.min(1, 160 / Math.max(preview.naturalWidth, preview.naturalHeight));
+    const scale = Math.min(1, 640 / Math.max(preview.naturalWidth, preview.naturalHeight));
     const sw = Math.max(1, Math.round(preview.naturalWidth * scale));
     const sh = Math.max(1, Math.round(preview.naturalHeight * scale));
     sampleCanvas.width = sw;
@@ -317,7 +318,15 @@ $("autoFace").onclick = () =>
       message(lang.noFaceFound);
       return;
     }
-    const { x, y, w, h } = faces[0];
+    let { x, y, w, h, landmarks } = faces[0];
+    if (landmarks?.length === 106) {
+      const xs = landmarks.map(p => p[0]), ys = landmarks.map(p => p[1]);
+      const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+      const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+      // Limit recentering to preserve forehead coverage on partial profiles.
+      x = Math.max(0, Math.min(1-w, x + Math.max(-w*.1, Math.min(w*.1, cx-x-w/2))));
+      y = Math.max(0, Math.min(1-h, y + Math.max(-h*.1, Math.min(h*.1, cy-y-h/2))));
+    }
     update({ mask: { x, y, w, h } });
   });
 async function stopTether() {
@@ -784,7 +793,36 @@ $("addRef").onclick = () =>
       message(lang.libraryError);
     }
   });
+let lastPack, packTimer;
+function renderPack(p) {
+  if (!p) return;
+  const labels = lang.packLabels;
+  const active = ["loading","resuming","cached"].includes(p.stage);
+  const percent = p.total ? Math.floor(p.done * 100 / p.total) : 0;
+  const speed = p.speed > 0 ? " · " + (p.speed / 1048576).toFixed(1) + " MiB/s" : "";
+  for (const el of [$("packDialog"), $("packHeader")]) {
+    el.hidden = el.id === "packDialog" ? p.kind !== "json" : p.kind === "json";
+    el.textContent = active ? labels[p.stage]+" · "+labels[p.kind]+" "+percent+"%"+speed : labels[p.stage];
+    if (active) {
+      const bar=document.createElement("progress");
+      bar.max=p.total;
+      bar.value=p.done;
+      bar.setAttribute("aria-label",labels[p.kind]);
+      el.append(bar);
+    }
+  }
+}
 language(localStorage.language || "en");
+if (window.__TAURI__.event?.listen) {
+  await window.__TAURI__.event.listen("pack-progress", ({payload}) => {
+    clearTimeout(packTimer);
+    renderPack(lastPack=payload);
+    if (payload.stage === "ready") packTimer=setTimeout(()=>{
+      lastPack=null;
+      $("packHeader").hidden=true;
+    },6000);
+  }).catch(console.error);
+}
 guard = access({ language: () => lang, initialize, busy: () => busy });
 
 bindHardware(invoke, () => lang, guard.failure);

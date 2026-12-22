@@ -1,5 +1,7 @@
 mod ai;
 mod camera;
+#[cfg(all(windows, debug_assertions))]
+mod download;
 mod hardware;
 mod license;
 mod media;
@@ -63,7 +65,12 @@ async fn check_version(
 }
 
 #[cfg(debug_assertions)]
-async fn colors(_: PathBuf) -> Result<String, String> {
+async fn colors(_root: PathBuf) -> Result<String, String> {
+    #[cfg(windows)]
+    match download::colors(&_root).await {
+        Ok(data) => return Ok(data),
+        Err(e) => eprintln!("Staging color pack unavailable: {e}"),
+    }
     Ok(include_str!("../../cdn/dev.json").to_owned())
 }
 #[cfg(not(debug_assertions))]
@@ -111,9 +118,31 @@ async fn initialize(app: tauri::AppHandle, state: Shared<'_>) -> Result<Option<S
         return Ok(None);
     }
     license::require()?;
+    #[cfg(all(windows, debug_assertions))]
+    let _ = download::APP.set(app.clone());
     let data = colors(app.path().app_local_data_dir().map_err(err)?).await?;
     license::require()?;
     state.lock().map_err(err)?.ready = true;
+    #[cfg(windows)]
+    {
+        #[cfg(debug_assertions)]
+        {
+            let root = app.path().app_local_data_dir().map_err(err)?;
+            tauri::async_runtime::spawn(async move {
+                let result = download::runtime(&root).await;
+                download::finished(result.is_ok());
+                match result {
+                    Ok(dir) => {
+                        let _ = pk_photo_core::ultra::RUNTIME_DIR.set(dir);
+                    }
+                    Err(e) => eprintln!("Using local runtime: {e}"),
+                }
+                ai::preload();
+            });
+        }
+        #[cfg(not(debug_assertions))]
+        ai::preload();
+    }
     Ok(Some(data))
 }
 #[cfg(all(any(windows, target_os = "macos"), not(debug_assertions)))]

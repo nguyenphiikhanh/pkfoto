@@ -15,8 +15,10 @@ Bản thử nghiệm Tauri 2, ưu tiên **Windows x64**. macOS Intel và Apple S
 Cần Node.js 22.23 trở lên, npm, Rust stable từ 1.92, Visual Studio C++ Build Tools, Windows SDK và WebView2. Chạy từ thư mục chứa README.
 
 1. Chạy `npm ci`.
-2. Mở PowerShell, tạo key và khởi động server cục bộ theo [hướng dẫn cấp phép](docs/licensing.md). Giữ cửa sổ đó mở.
-3. Chạy `npm run dev` trong terminal thứ hai. Nhập key đã tạo. Bản dev dùng bộ màu cục bộ và bỏ qua cập nhật. Vẫn cần xác minh key.
+2. Chạy `npm run dev`. Debug tạm bỏ key và không liên hệ License Service. Release vẫn yêu cầu kích hoạt.
+3. Windows debug tải gói màu lúc khởi tạo, tải runtime nền qua Worker pkfoto-assets-staging và dùng tài nguyên cục bộ khi lỗi. Model vẫn nằm trong artifacts/ai.
+
+Worker cho GET/HEAD manifest và hai gói mà manifest chỉ định. Khi đổi gói, tải file lên pkfoto-staging/pkfoto/<sha256>.<json hoặc zip> trước, cập nhật worker/manifest.json và chạy `npx wrangler r2 object put pkfoto-staging/pkfoto/manifest.json --remote --file worker/manifest.json --cache-control no-store` sau cùng. Khởi động lại ứng dụng để đọc phiên bản mới. Nếu manifest lỗi, ứng dụng dùng bản nhúng. Chỉ deploy lại Worker khi thay logic. Hash của từng DLL vẫn được ghim trong Rust, đổi phiên bản DLL cần cập nhật ứng dụng. File .part nằm trong staging-packs, được dùng lại theo SHA-256 khi tải lại. Kiểm thử trực tuyến với model cục bộ bằng `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib staging_r2 -- --ignored --nocapture`.
 
 Các lệnh kiểm thử độc lập với server đang chạy, trừ kiểm thử giao diện native thủ công.
 
@@ -56,4 +58,20 @@ Workflow Desktop mặc định build Windows. Cần cấu hình PK_CDN, PK_LICEN
 
 Bộ cài NSIS gọi trình tải bộ màu và dọn dẹp cache/gói cũ không còn dùng sau khi xác minh hash, phần khởi động thử lại nếu cần. Bản release yêu cầu kết nối để kiểm tra cập nhật và key. Khi có bản mới, ứng dụng yêu cầu cài tại chỗ, dọn sạch thành phần thừa và khởi động lại. Không dùng bản thử với địa chỉ .invalid hoặc khóa ký tạm để phân phối.
 
-Các chức năng AI, kết nối máy ảnh, đăng nhập đám mây và tương thích preset gốc đang chờ tích hợp. DLL và model của LK Magic không được đóng gói trong PK-Foto.
+Các chức năng AI chỉnh sửa chuyên sâu, kết nối SDK máy ảnh, đăng nhập đám mây và tương thích preset gốc đang chờ tích hợp. DLL và model của LK Magic không được đóng gói trong PK-Foto.
+
+## UltraFace trên Windows x64
+
+Từ thư mục repo, chạy các lệnh sau trong PowerShell để tải bộ native 1.24.4 và model, rồi đo trên cùng ảnh JPEG có mặt rõ.
+
+~~~powershell
+./scripts/prepare-face.ps1
+cargo build --locked --release --manifest-path src-tauri/photo-core/Cargo.toml --example face
+$bench = './src-tauri/photo-core/target/release/examples/face.exe'
+& $bench 'C:/Samples/portrait.jpg' cpu
+& $bench 'C:/Samples/portrait.jpg' gpu
+~~~
+
+Bản dev đọc artifacts/ai, bản release đọc thư mục ai bên cạnh exe. Bộ cài chưa tự tải gói này. Rust kiểm tra SHA-256 trước khi nạp. Nút Tự chọn khuôn mặt ưu tiên DirectML thiết bị 0, thử lại bằng ONNX CPU nếu DirectML lỗi và dùng thuật toán cũ khi thiếu gói hoặc không thể chạy ONNX. Phiên dùng chung được giải phóng khi vô hiệu hóa GPU hoặc thoát. Bảng phần cứng chưa thống kê phiên này. Không cần cài Python. Xem docs/performance.md để biết phạm vi phép đo.
+
+Chạy lại scripts/prepare-face.ps1 để bổ sung [PFLD v3](https://github.com/zhaoyk1986/pfld_106_face_landmarks) vào artifacts/ai/landmark.onnx. Benchmark cần cả hai model. Sau khi khởi tạo ứng dụng, Windows tải nền nếu ngân sách DXGI còn ít nhất 256 MiB. Kiểm tra mỗi 10 giây, thu hồi phiên khi rảnh 120 giây hoặc còn dưới 128 MiB. Nếu bấm sớm, thao tác nhận diện chờ phiên sẵn sàng. Chỉ căn mặt nạ cho mặt đầu tiên. Quyền phân phối model cần được xác minh trước phát hành.

@@ -12,10 +12,25 @@ import { createLicenseServer } from "./http.mjs";
 const secret = randomBytes(32).toString("hex");
 const DAY = 86_400_000;
 
-function fixture(t, path = ":memory:") {
+// Windows requires SQLite handles to close before directory removal.
+function temporaryStores(t, prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const stores = [];
+  t.after(() => {
+    for (const store of stores.reverse()) store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { dir, open(...args) {
+    const store = openStore(...args);
+    stores.push(store);
+    return store;
+  } };
+}
+
+function fixture(t, path = ":memory:", open = openStore) {
   let time = Date.UTC(2026, 0, 1);
-  const store = openStore(path, secret, () => time);
-  t.after(store.close);
+  const store = open(path, secret, () => time);
+  if (open === openStore) t.after(store.close);
   return {
     ...store,
     advance(ms) {
@@ -113,10 +128,9 @@ test("challenges are single-use, expire after a minute and reject a different si
 });
 
 test("two independent SQLite clients racing for one license yield a single binding", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "pk-foto-test-"));
+  const { dir, open } = temporaryStores(t, "pk-foto-test-");
   const file = join(dir, "license.sqlite");
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const db = fixture(t, file);
+  const db = fixture(t, file, open);
   const { key } = db.issue(30);
   const devices = [machine(), machine()];
   const barrier = new SharedArrayBuffer(4);
@@ -179,8 +193,7 @@ test("CLI issuance survives a restart and persists a digest only", async (t) => 
   const { spawnSync } = await import("node:child_process");
   const { readFileSync } = await import("node:fs");
   const { fileURLToPath } = await import("node:url");
-  const dir = mkdtempSync(join(tmpdir(), "pk-foto-cli-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, open } = temporaryStores(t, "pk-foto-cli-");
   const file = join(dir, "licenses.sqlite");
   function cli(...args) {
     const script = fileURLToPath(new URL("./cli.mjs", import.meta.url));
@@ -193,8 +206,7 @@ test("CLI issuance survives a restart and persists a digest only", async (t) => 
   }
   const { key, id } = JSON.parse(cli("issue", "7"));
   const c = machine();
-  const db = openStore(file, secret);
-  t.after(db.close);
+  const db = open(file, secret);
   assert.equal(activate(db, c, { key }).id, id);
   assert.equal(readFileSync(file).includes(key), false);
   assert.equal(readFileSync(file).includes(key.replaceAll("-", "")), false);
@@ -230,8 +242,7 @@ test("copied app data on another device is rejected and reinstall never resets e
 test("healthz endpoint, CLI status and atomic online SQLite backup work cleanly", async (t) => {
   const { spawnSync } = await import("node:child_process");
   const { fileURLToPath } = await import("node:url");
-  const dir = mkdtempSync(join(tmpdir(), "pk-foto-backup-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, open } = temporaryStores(t, "pk-foto-backup-");
   const file = join(dir, "licenses.sqlite");
   const backupFile = join(dir, "backup.sqlite");
   const script = fileURLToPath(new URL("./cli.mjs", import.meta.url));
@@ -246,8 +257,7 @@ test("healthz endpoint, CLI status and atomic online SQLite backup work cleanly"
 
   const { key, id } = JSON.parse(cli("issue", "30"));
   const c = machine();
-  const db = openStore(file, secret);
-  t.after(db.close);
+  const db = open(file, secret);
   assert.equal(activate(db, c, { key }).id, id);
 
   const st = JSON.parse(cli("status", id));
@@ -260,8 +270,7 @@ test("healthz endpoint, CLI status and atomic online SQLite backup work cleanly"
 
   // Atomic online backup via VACUUM INTO preserves active bindings and rejects overwrite.
   cli("backup", backupFile);
-  const restored = openStore(backupFile, secret);
-  t.after(restored.close);
+  const restored = open(backupFile, secret);
   assert.equal(activate(restored, c, { id }).id, id);
   const overwrite = spawnSync(process.execPath, [script, "backup", backupFile], {
     encoding: "utf8",

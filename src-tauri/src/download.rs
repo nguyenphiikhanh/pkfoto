@@ -1,0 +1,318 @@
+use super::err;
+use pk_photo_core::packs;
+use std::{
+    fs,
+    io::{Cursor, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const BASE: &str = "https://pkfoto-assets-staging.clf-api.workers.dev/pkfoto";
+use std::sync::OnceLock;
+use tauri::Emitter;
+const CACHE: &str = "staging-packs";
+pub static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+fn report(stage: &str, kind: &str, done: usize, total: usize, speed: f64) {
+    if let Some(app) = APP.get() {
+        let _ = app.emit(
+            "pack-progress",
+            serde_json::json!({"stage":stage,"kind":kind,"done":done,"total":total,"speed":speed}),
+        );
+    }
+}
+type Pack = (String, usize);
+#[derive(Debug)]
+struct Manifest {
+    colors: Pack,
+    runtime: Pack,
+}
+fn parse(raw: &[u8]) -> Option<Manifest> {
+    let v: serde_json::Value = serde_json::from_slice(raw).ok()?;
+    if v["schema"] != 1 || v["target"] != "windows-x86_64" {
+        return None;
+    }
+    let pack = |key: &str, limit: u64| {
+        let hash = v[key]["sha256"].as_str()?;
+        let bytes = v[key]["bytes"].as_u64()?;
+        (packs::valid_sha256_hex(hash) && (1..=limit).contains(&bytes))
+            .then(|| (hash.to_owned(), bytes as usize))
+    };
+    Some(Manifest {
+        colors: pack("colors", 1048576)?,
+        runtime: pack("runtime", 64 * 1024 * 1024)?,
+    })
+}
+async fn remote() -> Option<Manifest> {
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let mut r = client
+        .get(format!("{BASE}/manifest.json"))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let mut data = vec![];
+    while let Some(b) = r.chunk().await.ok()? {
+        if data.len() + b.len() > 16384 {
+            return None;
+        }
+        data.extend_from_slice(&b);
+    }
+    parse(&data)
+}
+async fn manifest() -> &'static Manifest {
+    static CURRENT: OnceLock<Manifest> = OnceLock::new();
+    if let Some(m) = CURRENT.get() {
+        return m;
+    }
+    report("checking", "json", 0, 0, 0.);
+    let m = remote()
+        .await
+        .unwrap_or_else(|| parse(include_bytes!("../../worker/manifest.json")).unwrap());
+    CURRENT.get_or_init(|| m)
+}
+async fn fetch(root: &Path, pack: &Pack, ext: &str) -> Result<Vec<u8>, String> {
+    let (hash, size) = (&pack.0, pack.1);
+    let t = std::time::Instant::now();
+    if let Some(data) = packs::try_read_cached_pack(root, CACHE, hash, size).map_err(err)? {
+        report("cached", ext, size, size, 0.);
+        eprintln!("cache {ext} {:?}", t.elapsed());
+        return Ok(data);
+    }
+    for attempt in 1..=3 {
+        match download(root, hash, ext, size).await {
+            Err(e) if attempt < 3 && e.starts_with("transient:") => {
+                report("retrying", ext, 0, size, 0.);
+                eprintln!("{e}");
+            }
+            result => return result,
+        }
+    }
+    unreachable!()
+}
+fn transient(e: reqwest::Error) -> String {
+    format!("transient: {e}")
+}
+async fn download(root: &Path, hash: &str, ext: &str, size: usize) -> Result<Vec<u8>, String> {
+    let partial = root.join(CACHE).join(format!("{hash}.part"));
+    let old = match partial.symlink_metadata() {
+        Ok(m) if m.is_file() && m.len() < size as u64 => fs::read(&partial).map_err(err)?,
+        Ok(m) if !m.is_file() => return Err("Unsafe partial path".into()),
+        _ => vec![],
+    };
+    let mut offset = old.len();
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(if ext == "json" { 6 } else { 90 }))
+        .connect_timeout(Duration::from_secs(8))
+        .build()
+        .map_err(err)?;
+    let mut request = client
+        .get(format!("{BASE}/{hash}.{ext}"))
+        .header("Accept-Encoding", "identity");
+    if offset > 0 {
+        request = request.header("Range", format!("bytes={offset}-"));
+    }
+    report(
+        if offset > 0 { "resuming" } else { "loading" },
+        ext,
+        offset,
+        size,
+        0.,
+    );
+    let start = std::time::Instant::now();
+    let mut response = request.send().await.map_err(transient)?;
+    match response.status().as_u16() {
+        200 => offset = 0,
+        206 if offset > 0
+            && response
+                .headers()
+                .get("content-range")
+                .and_then(|s| s.to_str().ok())
+                == Some(format!("bytes {offset}-{}/{size}", size - 1).as_str()) => {}
+        500..=599 => return Err("transient: server".into()),
+        _ => return Err(format!("Invalid response {}", response.status())),
+    }
+    if response
+        .content_length()
+        .is_some_and(|n| n != (size - offset) as u64)
+    {
+        return Err("Unexpected length".into());
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(root.join(CACHE)).map_err(err)?;
+    tmp.write_all(&old[..offset]).map_err(err)?;
+    let mut file = tmp.persist(&partial).map_err(err)?;
+    let mut done = offset;
+    let mut last = 0;
+    while let Some(chunk) = response.chunk().await.map_err(transient)? {
+        done += chunk.len();
+        if done > size {
+            return Err("Oversized pack".into());
+        }
+        file.write_all(&chunk).map_err(err)?;
+        let elapsed = start.elapsed().as_millis();
+        if elapsed >= last + 80 || done == size {
+            report(
+                if offset > 0 { "resuming" } else { "loading" },
+                ext,
+                done,
+                size,
+                (done - offset) as f64 / start.elapsed().as_secs_f64().max(0.001),
+            );
+            last = elapsed;
+        }
+    }
+    drop(file);
+    if done != size {
+        return Err("transient: incomplete".into());
+    }
+    let data = fs::read(&partial).map_err(err)?;
+    if packs::sha256_hex(&data) != *hash {
+        fs::remove_file(&partial).map_err(err)?;
+        return Err("transient: checksum mismatch".into());
+    }
+    fs::rename(&partial, root.join(CACHE).join(hash)).map_err(err)?;
+    eprintln!(
+        "R2 {ext} offset={offset} bytes={} {:?}",
+        size - offset,
+        start.elapsed()
+    );
+    Ok(data)
+}
+pub async fn colors(root: &Path) -> Result<String, String> {
+    let data = fetch(root, &manifest().await.colors, "json").await?;
+    String::from_utf8(data).map_err(err)
+}
+pub async fn runtime(root: &Path) -> Result<PathBuf, String> {
+    let pack = &manifest().await.runtime;
+    let data = fetch(root, pack, "zip").await?;
+    let root = root.to_owned();
+    let hash = pack.0.clone();
+    report("installing", "zip", pack.1, pack.1, 0.);
+    tauri::async_runtime::spawn_blocking(move || install(&root, data, hash))
+        .await
+        .map_err(err)?
+}
+pub fn finished(ok: bool) {
+    report(if ok { "ready" } else { "fallback" }, "zip", 0, 0, 0.)
+}
+fn install(root: &Path, data: Vec<u8>, hash: String) -> Result<PathBuf, String> {
+    let dir = root.join(format!("runtime-{hash}"));
+    fs::create_dir_all(&dir).map_err(err)?;
+    pk_photo_core::real_dir(&dir)?;
+    let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(err)?;
+    for name in [
+        "DirectML.dll",
+        "onnxruntime.dll",
+        "onnxruntime_providers_shared.dll",
+        "LICENSE.txt",
+        "LICENSE-CODE.txt",
+        "ThirdPartyNotices.txt",
+        "ORT-LICENSE.txt",
+        "ORT-Notices.txt",
+    ] {
+        let mut entry = archive.by_name(name).map_err(err)?;
+        if entry.size() > 24 * 1024 * 1024 {
+            return Err("Oversized runtime entry".into());
+        }
+        let path = dir.join(name);
+        let mut bytes = Vec::new();
+        std::io::copy(&mut entry, &mut bytes).map_err(err)?;
+        if path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+            && fs::read(&path).is_ok_and(|v| v == bytes)
+        {
+            continue;
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(err)?;
+        tmp.write_all(&bytes).map_err(err)?;
+        tmp.persist(path).map_err(err)?;
+    }
+    Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reject_bad_manifest() {
+        let src = include_str!("../../worker/manifest.json");
+        assert!(parse(src.as_bytes()).is_some());
+        for bad in [
+            src.replace("windows-x86_64", "darwin"),
+            src.replace("11007", "0"),
+            src.replace("16308420", "999999999"),
+            src.replace("ccb659", "../bad"),
+        ] {
+            assert!(parse(bad.as_bytes()).is_none());
+        }
+    }
+    #[test]
+    #[ignore = "requires staging network and local AI models"]
+    fn staging_r2() {
+        tauri::async_runtime::block_on(async {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            super::super::license::require().unwrap();
+            let data = colors(root).await.unwrap();
+            assert_eq!(data, include_str!("../../cdn/dev.json"));
+            let live = remote().await.expect("live manifest");
+            let hash = &live.runtime.0;
+            let url = format!("{BASE}/{hash}.zip");
+            let bad = reqwest::Client::new()
+                .get(&url)
+                .header("Range", format!("bytes={}-", live.runtime.1))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad.status(), 416);
+            let mut stream = reqwest::get(url).await.unwrap();
+            let mut prefix = Vec::new();
+            while prefix.len() < 4 * 1024 * 1024 {
+                prefix.extend_from_slice(&stream.chunk().await.unwrap().unwrap());
+            }
+            drop(stream);
+            let part = root.join(CACHE).join(format!("{hash}.part"));
+            fs::write(&part, &prefix).unwrap();
+            let dir = runtime(root).await.unwrap();
+            assert!(!part.exists());
+            assert_eq!(colors(root).await.unwrap(), data);
+            assert_eq!(runtime(root).await.unwrap(), dir);
+            fs::write(root.join(CACHE).join(&manifest().await.colors.0), b"broken").unwrap();
+            assert_eq!(colors(root).await.unwrap(), data);
+            pk_photo_core::ultra::RUNTIME_DIR.set(dir).unwrap();
+            let models = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
+                .join("artifacts/ai");
+            let mut d = pk_photo_core::ultra::Detector::new(&models, true, false).unwrap();
+            d.warm().unwrap();
+            let client = reqwest::Client::new();
+            assert_eq!(
+                client
+                    .get(format!("{BASE}/unknown"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                404
+            );
+            assert_eq!(
+                client
+                    .post(format!("{BASE}/{}.json", live.colors.0))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                405
+            );
+        });
+    }
+}

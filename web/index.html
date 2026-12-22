@@ -6,6 +6,7 @@
   <link rel="stylesheet" href="style.css" />
   <header>
     <b>PK-Foto</b><span id="status" role="status"></span>
+    <div id="packHeader" class="packProgress" hidden></div>
     <button id="hardware" data-t="hardware" aria-haspopup="dialog"></button>
     <select id="language" aria-label="Language">
       <option value="en">English</option>
@@ -116,6 +117,7 @@
       </select>
     </div>
     <p id="notice" role="alert"></p>
+    <div id="packDialog" class="packProgress" hidden></div>
     <form hidden id="activation" autocomplete="off">
       <label for="key" data-t="key"></label>
       <input

@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "target": "windows-x86_64",
+  "colors": {"sha256":"ccb659f9af9513ed6bfb8ac8ea3eae160061db14fbb7cfb25cffd7f1a44550be","bytes":11007},
+  "runtime": {"sha256":"636731d6b16e94d2a774f7e2772a65df489c15c55928346fa8176fd53c49decb","bytes":16308420}
+}

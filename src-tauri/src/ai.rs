@@ -1,4 +1,3 @@
-// Tauri IPC surface for AI runtime telemetry, cancellation, adapter invalidation and face detection.
 use crate::{Shared, err, license};
 use pk_photo_core::{ai_pipeline::AiCoordinator, portrait::detect_portrait_regions};
 use serde_json::{Value, json};
@@ -62,6 +61,10 @@ pub fn ai_invalidate_gpu(
     adapter_luid: Option<String>,
 ) -> Result<(), String> {
     check(&state)?;
+    #[cfg(windows)]
+    {
+        *DETECTOR.lock().map_err(err)? = None;
+    }
     ai.coordinator.invalidate_adapter(adapter_luid.as_deref());
     Ok(())
 }
@@ -85,11 +88,24 @@ pub fn ai_detect_faces(
     if width == 0 || height == 0 || width > 2048 || height > 2048 {
         return Err("Invalid detection dimensions".into());
     }
-    let faces = detect_portrait_regions(data, width, height)?;
+    if data.len() != width as usize * height as usize * 4 {
+        return Err("Invalid RGBA frame".into());
+    }
+    #[cfg(windows)]
+    let (regions, points) = native_detect(data, width, height);
+    #[cfg(not(windows))]
+    let (regions, points) = (None, Vec::<[f32; 2]>::new());
+    let faces = match regions {
+        Some(faces) => faces,
+        None => detect_portrait_regions(data, width, height)?,
+    };
+    check(&state)?;
     Ok(faces
         .into_iter()
-        .map(|f| {
+        .enumerate()
+        .map(|(i, f)| {
             json!({
+                "landmarks": if i==0 {points.as_slice()} else {&[]},
                 "x": f.x,
                 "y": f.y,
                 "w": f.w,
@@ -98,4 +114,114 @@ pub fn ai_detect_faces(
             })
         })
         .collect())
+}
+
+#[cfg(windows)]
+use pk_photo_core::ultra::Detector;
+#[cfg(windows)]
+
+static DETECTOR: std::sync::Mutex<Option<(Detector, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(windows)]
+use pk_photo_core::ultra::{can_preload, local_memory, should_release};
+
+#[cfg(windows)]
+fn model_dir() -> Option<std::path::PathBuf> {
+    if cfg!(debug_assertions) {
+        Some(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()?
+                .join("artifacts/ai"),
+        )
+    } else {
+        Some(std::env::current_exe().ok()?.parent()?.join("ai"))
+    }
+}
+
+#[cfg(windows)]
+pub fn preload() {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
+        thread::spawn(|| {
+            if let Some(dir) = model_dir().filter(|p| p.join("face.onnx").is_file()) {
+                if let Ok(mut slot) = DETECTOR.lock() {
+                    if slot.is_none() && can_preload(local_memory()) {
+                        if let Ok(mut d) = Detector::new(&dir, true, false) {
+                            if d.warm().is_ok() && !should_release(true, 0, local_memory()) {
+                                *slot = Some((d, Instant::now()));
+                            }
+                        }
+                    }
+                }
+            }
+            loop {
+                thread::sleep(Duration::from_secs(10));
+                if let Ok(mut slot) = DETECTOR.try_lock() {
+                    if slot.as_ref().is_some_and(|(d, last)| {
+                        should_release(d.gpu, last.elapsed().as_secs(), local_memory())
+                    }) {
+                        *slot = None;
+                    }
+                }
+            }
+        });
+    });
+}
+
+#[cfg(windows)]
+fn native_detect(
+    data: &[u8],
+    w: u32,
+    h: u32,
+) -> (
+    Option<Vec<pk_photo_core::portrait::FaceRegion>>,
+    Vec<[f32; 2]>,
+) {
+    use std::time::Instant;
+    let Ok(mut slot) = DETECTOR.lock() else {
+        return (None, vec![]);
+    };
+    let Some(dir) = model_dir() else {
+        return (None, vec![]);
+    };
+    if slot
+        .as_ref()
+        .is_some_and(|(d, _)| d.gpu && should_release(true, 0, local_memory()))
+    {
+        *slot = None;
+    }
+    for gpu in [true, false] {
+        if slot.is_none() {
+            if gpu && !can_preload(local_memory()) {
+                continue;
+            }
+            let Ok(d) = Detector::new(&dir, gpu, false) else {
+                continue;
+            };
+            *slot = Some((d, Instant::now()));
+        }
+        let (d, last) = slot.as_mut().unwrap();
+        let result = d.detect(data, w, h).and_then(|faces| {
+            let pts = match faces.first() {
+                Some(f) => d.points(data, w, h, f)?,
+                None => vec![],
+            };
+            Ok((faces, pts))
+        });
+        *last = Instant::now();
+        if let Ok((faces, pts)) = result {
+            return (Some(faces), pts);
+        }
+        let retry = d.gpu;
+        *slot = None;
+        if !retry {
+            break;
+        }
+    }
+    (None, vec![])
 }

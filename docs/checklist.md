@@ -37,7 +37,7 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 - [x] Lưu, áp dụng và xóa tối đa 300 mẫu màu cục bộ. Ghép màu bằng thống kê RGB.
 - [x] Xuất JPEG hiện tại với hậu tố _FaceMau, tránh trùng tên.
 - [x] Bổ sung bộ nhận diện vùng khuôn mặt/chân dung thuần Rust (`pk-photo-core::portrait`) kèm lệnh `ai_detect_faces`, làm mịn da bảo toàn biên, tăng độ nét, xóa phông bokeh ngoài mặt nạ elip, phóng to/thu nhỏ (`Fit`/`50%`/`100%`/`200%`) và chuẩn hóa preset JSON. Đã kiểm thử đơn vị Rust và JS.
-- [ ] Tương thích định dạng preset nhị phân/cũ của LK Magic, nối model nhận diện khuôn mặt ONNX thật và đối chiếu kết quả ghép màu với engine gốc.
+- [ ] Tương thích định dạng preset nhị phân/cũ của LK Magic, đối chiếu kết quả ghép màu với engine gốc.
 
 ## Đối chiếu tính năng LK Magic
 
@@ -111,7 +111,8 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 - [x] Kiểm tra giao diện, nhập hai ảnh, preset, xuất JPEG và khóa cập nhật trong Chromium với Tauri mô phỏng.
 - [x] Chạy cargo check cho Windows x64 ở chế độ debug và release.
 - [ ] Chạy kiểm tra native trên macOS. Lần kiểm tra chéo từ Linux dừng ở thư viện Objective-C.
-- [ ] Kiểm tra hộp thoại native, ảnh lớn, tên tiếng Việt, trùng tên, quyền ghi và hết dung lượng.
+- [x] Windows x64, 22/12/2026 – Chạy 14 kiểm thử chỉnh ảnh, 8 đóng gói, 8 dịch vụ key và 24 lõi Rust. Sửa thứ tự đóng SQLite trước khi xóa thư mục thử. Xác minh tên tiếng Việt, trùng tên và xuất bản sao đánh số khi file đích bị khóa độc quyền trên Windows (kiểm thử lõi với ảnh tổng hợp).
+- [ ] Kiểm tra hộp thoại native, ảnh lớn, quyền ghi và hết dung lượng trong ứng dụng Windows.
 - [ ] Đo CPU, RAM, GPU và tốc độ xuất hàng loạt trên Windows và macOS.
 
 ## Kích hoạt và thời hạn sử dụng
@@ -127,3 +128,16 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 - [x] Kiểm tra quyền sử dụng trong Rust và khóa thao tác khi hết hạn.
 - [ ] Kiểm thử trên Windows theo các trường hợp trong đặc tả.
 - [ ] Cài đặt và kiểm thử adapter cấp phép macOS.
+
+## ONNX Windows x64
+
+- [x] Chuyển UltraFace sang Rust, bỏ worker Python. Tauri debug cargo check đạt. Đã kiểm tra script tải riêng 3 DLL và model với SHA-256 khớp.
+- [x] Benchmark Rust release CPU và DirectML trên RTX 2060, xác minh bằng profiler và PATH không có Python. Xem performance.md.
+- [ ] Thử UI và bản cài thực tế, đo VRAM và chuyển CPU khi mất GPU, tích hợp bộ quản lý phiên, xác nhận quyền phân phối và phát hành gói qua R2.
+- [x] 23/12/2026 – Rust tải nền UltraFace và PFLD sau khởi tạo, dùng 106 điểm mặt đầu để căn mặt nạ. DXGI kiểm tra ngân sách trước tải và thu hồi phiên nhàn rỗi. Đạt 25 kiểm thử Rust, 14 JS, cargo check Windows và benchmark hai provider trong performance.md.
+- [ ] Thử thu hồi tự động sau 120 giây trong desktop, đo VRAM đỉnh, xử lý mặt nhỏ trên ảnh rộng và đánh giá sai số landmark trên tập có nhãn.
+- [x] R2 pkfoto-staging (APAC) qua Wrangler --remote, scripts/r2-smoke.ps1. Gói màu 11.007 byte và dữ liệu ngẫu nhiên 16 MiB đều khớp SHA-256 và đã xóa trên R2. Một lượt -Benchmark gồm thời gian CLI, PUT 5,768 s, GET 5,103 s. Chưa đo từ ứng dụng.
+- [x] Windows debug bỏ key tạm thời. Worker pkfoto-assets-staging và hai gói công khai trên R2. Test Rust staging_r2 đạt với cache trống, đọc lại, khôi phục gói màu hỏng, warm DirectML và kiểm tra 404/405. Lần cuối tải màu 501 ms và ZIP 16.308.420 byte 2,175 s, đọc cache ZIP 196 ms chưa gồm giải nén.
+- [ ] Kiểm thử giao diện desktop và cài mới, tích hợp dịch vụ quản trị license trước khi phát hành. Model chưa phân phối qua Worker.
+- [x] Windows debug – kiểm tra trực tiếp cửa sổ PK-Foto không hỏi key, hiện thanh tải runtime và trạng thái sẵn sàng. Worker staging đọc manifest R2, hỗ trợ Range. Kiểm thử Rust online giữ 4.210.661 byte, tải tiếp 12.097.759 byte trong 1,682 s, xác minh hash, cache, phục hồi màu lỗi, HTTP 404/405/416 và warm AI. Test manifest sai và 14 test JS đạt.
+- [ ] Thử đóng mở ứng dụng giữa lượt tải trên máy sạch, xác minh tốc độ hiển thị tiếng Việt và dọn phiên bản runtime cũ khi đổi manifest.

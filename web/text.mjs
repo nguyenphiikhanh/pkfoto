@@ -1,4 +1,5 @@
 export const en = {
+  packLabels: {checking:"Checking resources…", json:"Color pack", zip:"AI runtime", loading:"Downloading", resuming:"Resuming", retrying:"Retrying…", cached:"Cached", installing:"Installing AI runtime…", ready:"AI runtime ready", fallback:"Download failed · Using local resources"},
   hardware: "Hardware",
   detecting: "Reading hardware…",
   unknown: "Unavailable",
@@ -107,6 +108,7 @@ export const en = {
   confirm: "Clear all photos and adjustments?",
 };
 export const vi = {
+  packLabels: {checking:"Đang kiểm tra tài nguyên…", json:"Gói màu", zip:"Bộ chạy AI", loading:"Đang tải", resuming:"Tải tiếp", retrying:"Đang thử lại…", cached:"Đã lưu", installing:"Đang cài bộ chạy AI…", ready:"Đã cài bộ chạy AI", fallback:"Tải lỗi · Dùng tài nguyên cục bộ"},
   hardware: "Phần cứng",
   detecting: "Đang đọc cấu hình máy…",
   unknown: "Chưa có dữ liệu",

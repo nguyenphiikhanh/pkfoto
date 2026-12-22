@@ -387,3 +387,8 @@ section.zoomed canvas {
   max-height: none;
   margin: auto;
 }
+
+.packProgress {font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap}
+.packProgress[hidden] {display:none}
+.packProgress progress {display:block; width:100%; height:6px; margin-top:4px; accent-color:#49bba0}
+#packHeader {flex:none; margin-inline:8px}

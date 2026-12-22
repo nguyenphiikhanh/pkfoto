@@ -63,3 +63,28 @@ Khi không đổi độ bão hòa, mỗi kênh có thể dùng bảng tra 256 gi
 2. Chạy [script lấy mẫu](../scripts/measure-windows.ps1) trên máy Windows với PID thực tế khi để yên, khi đổi ảnh và khi xuất. Ví dụ `./scripts/measure-windows.ps1 -RootProcessId 1234 -Seconds 60 -Csv pk-export.csv`. Nếu engine gốc chạy độc lập, truyền thêm PID của engine. Script chưa chạy thử trên Windows.
 3. Script lấy mẫu theo cây tiến trình, ghi CPU theo tổng công suất máy, RAM riêng đang thường trú và mức cao nhất của một engine GPU trong một tiến trình. Cột GPU trống khi không có số liệu. Giá trị này không phải tổng GPU toàn máy.
 4. Đo thời gian từ nhấn Xuất đến khi file cuối cùng sẵn sàng. Dùng cùng cỡ ảnh, chất lượng JPEG và ổ đĩa. Kiểm tra số lượng, kích thước và màu đầu ra. Chạy ít nhất năm lượt, đảo thứ tự và báo trung vị. Tách riêng kiểm thử RAW và từng tính năng AI sau khi đạt tương đương.
+
+## UltraFace Windows x64, 23/12/2026
+
+Rust release, RTX 2060, ORT DirectML 1.24.4, UltraFace RFB 320. PATH chỉ có Windows và System32. Dùng photo-retouching-DCdMoL-2.jpg trong assets tham chiếu, chuẩn bị RGBA 640 × 480 trước khi đo. Mỗi backend chạy trong tiến trình riêng. Sau lần đầu và 5 lượt làm nóng, đo 100 lần cùng ảnh, gồm thu nhỏ 320 × 240, chuẩn hóa, suy luận và lọc hộp trùng. Không gồm đọc JPEG, WebView, IPC hoặc xuất ảnh. Khởi tạo gồm kiểm tra hash, nạp runtime và tạo phiên. Profile riêng xác nhận CPUExecutionProvider và DmlExecutionProvider.
+
+| Backend | Khởi tạo | Lần đầu | Trung vị | p95 |
+|---|---:|---:|---:|---:|
+| CPU | 94,36 ms | 10,66 ms | 10,08 ms | 11,34 ms |
+| DirectML | 959,72 ms | 8,93 ms | 6,35 ms | 7,02 ms |
+
+Điểm mặt đầu tiên 0,75946 trên cả hai, sai lệch tọa độ chuẩn hóa dưới 0,000001. Ảnh trống trả về 0 mặt. Đây là thời gian toàn hàm detect trên một ảnh, chưa đo riêng kernel, VRAM hoặc độ chính xác trên tập ảnh.
+
+## UltraFace và PFLD 106, Windows 23/12/2026
+
+Đo bản release trên RTX 2060 6 GiB với [ảnh mẫu](https://github.com/ageitgey/face_recognition/blob/master/examples/obama.jpg) giữ tỷ lệ 512 × 640. Mỗi backend có một luồng khởi tạo, làm nóng cả hai model rồi chờ hoàn tất trước khi đo. Sau ảnh thật đầu tiên và 5 lượt bổ sung, đo 100 lần. Profile riêng xác nhận provider cho từng model. Lần chạy cuối như sau.
+
+| Thời gian (ms) | CPU | DirectML |
+|---|---:|---:|
+| Tạo phiên và làm nóng | 105,31 | 1668,27 |
+| Ảnh đầu sau làm nóng | 17,45 | 11,54 |
+| Phát hiện và 106 điểm, trung vị | 16,45 | 11,10 |
+| Phát hiện và 106 điểm, p95 | 20,86 | 13,98 |
+| Riêng 106 điểm, trung vị | 4,38 | 2,11 |
+
+DXGI local của tiến trình đo 0 trước tải, 84.049.920 byte sau làm nóng và sau lô, 0 sau drop. Chưa lấy mẫu đỉnh. Chưa đo WebView, IPC, thời gian chờ khi bấm sớm hay chất lượng điểm theo nhãn chuẩn. UltraFace bỏ sót mặt trên banner photo-retouching-DCdMoL-2.jpg giữ tỷ lệ 640 × 159. Phép đo trước ép ảnh về 640 × 480 nên không so sánh trực tiếp.

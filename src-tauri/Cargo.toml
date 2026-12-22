@@ -37,3 +37,8 @@ strip = true
 lto = true
 codegen-units = 1
 panic = "abort"
+
+[target.'cfg(windows)'.dependencies.zip]
+version = "2.4"
+default-features = false
+features = ["deflate"]
