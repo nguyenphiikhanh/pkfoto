@@ -17,7 +17,7 @@ Port LK Magic to a standalone Windows and macOS application named **PK-Foto**. P
 
 ## Repository and coding rules
 
-- Keep PK-Foto in its own Git repository alongside the original LK Magic-WIN directory. Keep development changes in PK-Foto.
+- Keep PK-Foto in its own Git repository (default branch `master`) alongside the original LK Magic-WIN directory. Keep development changes in PK-Foto.
 - Organize the repository by responsibility. Keep frontend code in `web/`, native code in `src-tauri/`, packaging tools in `scripts/`, tests in `tests/` and project documentation in `docs/`.
 - Write all source code comments in English. Put user-facing translations in the locale resources.
 - Use Git to track source, configuration, dependency lockfiles, tests and documentation. Maintain `.gitignore` for CDN payloads, downloadable models, generated installers, build outputs and local secrets. Keep the scripts and metadata needed to reproduce or retrieve those assets in Git.

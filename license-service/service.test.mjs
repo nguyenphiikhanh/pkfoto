@@ -202,3 +202,81 @@ test("CLI issuance survives a restart and persists a digest only", async (t) => 
   cli("revoke", id);
   assert.equal(activate(db, c, { id }).error, "revoked");
 });
+
+test("copied app data on another device is rejected and reinstall never resets expiry", (t) => {
+  const db = fixture(t);
+  const original = machine();
+  const copiedDevice = machine();
+  const { key, id } = db.issue(7);
+
+  // Initial activation on original machine.
+  assert.deepEqual(activate(db, original, { key }), { id, ttl: 900_000 });
+
+  // Advance 5 days, then simulate copying license.id to another machine.
+  db.advance(5 * DAY);
+  assert.equal(activate(db, copiedDevice, { id }).error, "bound");
+  assert.equal(activate(db, copiedDevice, { key }).error, "bound");
+
+  // Reinstall or upgrade retry on original machine keeps the exact remaining 2 days.
+  assert.deepEqual(activate(db, original, { key }), { id, ttl: 900_000 });
+  db.advance(2 * DAY - 500);
+  assert.equal(activate(db, original, { key }).ttl, 500);
+  assert.equal(activate(db, original, { id }).ttl, 500);
+  db.advance(500);
+  assert.equal(activate(db, original, { key }).error, "expired");
+  assert.equal(activate(db, original, { id }).error, "expired");
+});
+
+test("healthz endpoint, CLI status and atomic online SQLite backup work cleanly", async (t) => {
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const dir = mkdtempSync(join(tmpdir(), "pk-foto-backup-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "licenses.sqlite");
+  const backupFile = join(dir, "backup.sqlite");
+  const script = fileURLToPath(new URL("./cli.mjs", import.meta.url));
+  const cli = (...args) => {
+    const res = spawnSync(process.execPath, [script, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, PK_LICENSE_SECRET: secret, PK_LICENSE_DB: file },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout;
+  };
+
+  const { key, id } = JSON.parse(cli("issue", "30"));
+  const c = machine();
+  const db = openStore(file, secret);
+  t.after(db.close);
+  assert.equal(activate(db, c, { key }).id, id);
+
+  const st = JSON.parse(cli("status", id));
+  assert.equal(st.id, id);
+  assert.equal(st.durationDays, 30);
+  assert.equal(st.bound, true);
+  assert.equal(st.revoked, false);
+  assert.equal(st.active, true);
+  assert.equal("digest" in st, false);
+
+  // Atomic online backup via VACUUM INTO preserves active bindings and rejects overwrite.
+  cli("backup", backupFile);
+  const restored = openStore(backupFile, secret);
+  t.after(restored.close);
+  assert.equal(activate(restored, c, { id }).id, id);
+  const overwrite = spawnSync(process.execPath, [script, "backup", backupFile], {
+    encoding: "utf8",
+    env: { ...process.env, PK_LICENSE_SECRET: secret, PK_LICENSE_DB: file },
+  });
+  assert.notEqual(overwrite.status, 0);
+
+  // GET /healthz responds 200 without requiring JSON Content-Type.
+  const server = createLicenseServer(db);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const health = await fetch(
+    "http://127.0.0.1:" + server.address().port + "/healthz",
+  );
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), { ok: true });
+});

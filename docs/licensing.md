@@ -21,8 +21,10 @@ Run the CLI with the same database and secret as the server. The commands below 
 
 ```text
 node license-service/cli.mjs issue 30
+node license-service/cli.mjs status LICENSE_ID
 node license-service/cli.mjs renew LICENSE_ID 30
 node license-service/cli.mjs revoke LICENSE_ID
+node license-service/cli.mjs backup /var/backups/pk-foto/licenses-2026-12-22.sqlite
 ```
 
 - Issuance generates a 128-bit random key and stores a keyed digest. Preserve the server secret if the database is restored.
@@ -44,7 +46,7 @@ The Node suite runs locally, uses two SQLite connections to race activation and 
 1. Set `PK_LICENSE_DB` to an absolute path in a private, backed-up directory outside the repository. Store a stable, randomly generated 64-digit hex `PK_LICENSE_SECRET` in a secret manager. Run the service under a restricted account. Limit administrative access to the CLI.
 2. Run one `node license-service/cli.mjs serve` instance behind a TLS reverse proxy on the same host. Set `X-Real-IP` to the verified client IP at the proxy, overwriting user input. Disable request-body logging and caching, enforce body limits and apply rate limits at the edge. The service also accepts at most 60 API requests per minute per address in the current process. Each successful check takes two requests.
 3. Set `PK_LICENSE_URL` to the HTTPS origin at desktop build time. No private administration secret belongs in a desktop build. Do not release until the native Windows client has successfully activated against the production configuration.
-4. Use a single authoritative database. Independent database replicas accepting writes could each bind the same license. This prototype uses SQLite transactions on one server. It has no Cloudflare Workers deployment or D1 migration.
+4. Use a single authoritative database. Independent database replicas accepting writes could each bind the same license. This prototype uses SQLite transactions on one server. It has no Cloudflare Workers deployment or D1 migration. Reference production templates (`pk-foto-license.service`, `Caddyfile.example` and `backup-cron.sh`) live in `license-service/deploy/`.
 
 ## Protocol
 

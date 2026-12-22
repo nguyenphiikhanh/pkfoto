@@ -1,0 +1,23 @@
+# Example Caddy TLS reverse proxy for the PK-Foto license service.
+# Replace license.example.com with your real HTTPS domain.
+license.example.com {
+    # Disable request body logging so activation keys are never written to disk logs.
+    log {
+        output file /var/log/caddy/pk-foto-license.log
+        format filter {
+            wrap json
+            fields {
+                request>headers>Authorization delete
+            }
+        }
+    }
+
+    request_body {
+        max_size 4KB
+    }
+
+    reverse_proxy 127.0.0.1:8787 {
+        # Overwrite X-Real-IP with the verified client address for per-IP rate limiting.
+        header_up X-Real-IP {remote_host}
+    }
+}

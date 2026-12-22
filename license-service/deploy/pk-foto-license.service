@@ -1,0 +1,28 @@
+[Unit]
+Description=PK-Foto Licensing API Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pkfoto
+Group=pkfoto
+WorkingDirectory=/opt/pk-foto/license-service
+EnvironmentFile=/etc/pk-foto/license.env
+ExecStart=/usr/bin/node /opt/pk-foto/license-service/cli.mjs serve
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+# Hardening: restrict filesystem and privilege surface.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pk-foto
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

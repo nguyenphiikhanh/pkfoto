@@ -9,11 +9,25 @@ const store = openStore(
 const [command, arg, extra] = process.argv.slice(2);
 try {
   switch (command) {
-    case "serve":
-      createLicenseServer(store).listen(8787, "127.0.0.1", () => {
-        console.log("License API listening on 127.0.0.1:8787");
+    case "serve": {
+      const host = process.env.PK_LICENSE_BIND || "127.0.0.1";
+      const port = Number(process.env.PK_LICENSE_PORT || 8787);
+      if (!Number.isInteger(port) || port < 1 || port > 65535)
+        throw Error("Invalid PK_LICENSE_PORT");
+      const server = createLicenseServer(store);
+      server.listen(port, host, () => {
+        console.log(`License API listening on ${host}:${port}`);
       });
+      const shutdown = () => {
+        server.close(() => {
+          store.close();
+          process.exit(0);
+        });
+      };
+      process.on("SIGINT", shutdown);
+      process.on("SIGTERM", shutdown);
       break;
+    }
     case "issue":
       console.log(JSON.stringify(store.issue(Number(arg))));
       break;
@@ -23,9 +37,15 @@ try {
     case "revoke":
       store.revoke(arg);
       break;
+    case "status":
+      console.log(JSON.stringify(store.status(arg)));
+      break;
+    case "backup":
+      store.backup(arg);
+      break;
     default:
       throw Error(
-        "Usage: node cli.mjs serve | issue DAYS | renew ID DAYS | revoke ID",
+        "Usage: node cli.mjs serve | issue DAYS | renew ID DAYS | revoke ID | status ID | backup FILE",
       );
   }
 } finally {

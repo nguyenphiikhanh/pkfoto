@@ -13,6 +13,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { buildConfig } from "./installer.mjs";
+import { buildPublishPlan } from "./publish-r2.mjs";
+import { runReleasePreflight } from "./release-preflight.mjs";
 
 const env = {
   PK_CDN: "https://cdn.example.invalid",
@@ -119,4 +121,98 @@ test("macOS releases have an independent manifest", (t) => {
     "darwin-x86_64",
   ]);
   assert.ok(existsSync(a.path("releases/1.2.3/PK-Foto-darwin-x86_64.dmg")));
+});
+test("platform model and large assets are hashed and staged per target", (t) => {
+  const a = artifacts(t);
+  for (const target of ["windows-x86_64", "darwin-aarch64", "darwin-x86_64"])
+    a.add(target);
+  const root = a.path("").slice(0, -4);
+  mkdirSync(join(root, "assets/windows-x86_64/portrait"), { recursive: true });
+  writeFileSync(
+    join(root, "assets/windows-x86_64/portrait/retouch-dml.onnx"),
+    "windows-directml-weights",
+  );
+  mkdirSync(join(root, "assets/darwin-aarch64/portrait"), { recursive: true });
+  writeFileSync(
+    join(root, "assets/darwin-aarch64/portrait/retouch-coreml.bin"),
+    "mac-coreml-weights",
+  );
+  const out = a.run("--include-macos");
+  assert.equal(out.status, 0, out.stderr);
+  const winAssets = JSON.parse(readFileSync(a.path("assets-windows-x86_64.json")));
+  assert.equal(winAssets.target, "windows-x86_64");
+  assert.equal(winAssets.packs.length, 1);
+  assert.equal(winAssets.packs[0].id, "portrait/retouch-dml.onnx");
+  assert.match(winAssets.packs[0].sha256, /^[0-9a-f]{64}$/);
+  assert.ok(existsSync(a.path("assets/" + winAssets.packs[0].sha256)));
+  const macAssets = JSON.parse(readFileSync(a.path("assets-darwin-aarch64.json")));
+  assert.equal(macAssets.packs[0].id, "portrait/retouch-coreml.bin");
+  assert.ok(!existsSync(a.path("assets-darwin-x86_64.json")));
+});
+test("R2 publish plan verifies digests, excludes dev.json, sets Cache-Control and orders manifests last", (t) => {
+  const a = artifacts(t);
+  a.add("windows-x86_64");
+  const root = a.path("").slice(0, -4);
+  mkdirSync(join(root, "assets/windows-x86_64"), { recursive: true });
+  writeFileSync(join(root, "assets/windows-x86_64/skin.onnx"), "weights-v1");
+  const out = a.run();
+  assert.equal(out.status, 0, out.stderr);
+
+  const plan = buildPublishPlan(join(root, "cdn"), env.PK_CDN);
+  assert.ok(!plan.some((item) => item.key === "dev.json"));
+  const last = plan.at(-1);
+  assert.equal(last.key, "latest.json");
+  assert.equal(last.phase, 3);
+  assert.match(last.cacheControl, /no-store/);
+  const exe = plan.find((item) => item.key.endsWith(".exe"));
+  assert.equal(exe.phase, 1);
+  assert.match(exe.cacheControl, /immutable/);
+  const assetManifest = plan.find((item) => item.key === "assets-windows-x86_64.json");
+  assert.equal(assetManifest.phase, 2);
+  assert.match(assetManifest.cacheControl, /no-store/);
+
+  // Tampering with a content-addressed pack is rejected before publishing.
+  const packItem = plan.find((item) => /^[0-9a-f]{64}\.json$/.test(item.key));
+  writeFileSync(packItem.file, "tampered");
+  assert.throws(() => buildPublishPlan(join(root, "cdn"), env.PK_CDN), /digest mismatch/i);
+});
+test("release preflight verifies version parity, production origins and signing requirements", () => {
+  const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+  const ok = runReleasePreflight(
+    repoRoot,
+    {
+      PK_CDN: "https://cdn.pkfoto.app",
+      PK_LICENSE_URL: "https://license.pkfoto.app",
+      PK_PUBLIC_KEY: "pubkey",
+      TAURI_SIGNING_PRIVATE_KEY: "privkey",
+    },
+    { requireSigning: true },
+  );
+  assert.equal(ok.version, "0.1.0");
+  assert.equal(ok.identifier, "app.pkfoto.desktop");
+  assert.equal(ok.warnings.length, 1);
+
+  // Rejects .invalid test origins when allowTestOrigins is false.
+  assert.throws(
+    () =>
+      runReleasePreflight(repoRoot, env, {
+        requireSigning: true,
+        allowTestOrigins: false,
+      }),
+    /must not use a test\/local origin/,
+  );
+
+  // Rejects unconfirmed temporary identifier when --require-final-id is enforced.
+  assert.throws(
+    () =>
+      runReleasePreflight(
+        repoRoot,
+        {
+          PK_CDN: "https://cdn.pkfoto.app",
+          PK_LICENSE_URL: "https://license.pkfoto.app",
+        },
+        { requireFinalIdentifier: true },
+      ),
+    /Temporary identifier/,
+  );
 });

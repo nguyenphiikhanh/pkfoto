@@ -1,15 +1,43 @@
 import { bindHardware } from "./hardware.mjs";
 import { profile, library } from "./references.mjs";
 import * as locales from "./text.mjs";
-import { defaults, draw, drawAsync, mutate, move, region, full } from "./edit.mjs";
+import {
+  defaults,
+  draw,
+  drawAsync,
+  computeHistogram,
+  mutate,
+  move,
+  region,
+  full,
+} from "./edit.mjs";
+import {
+  normalizePreset,
+  serializePresetBundle,
+  parsePresetBundle,
+} from "./presets.mjs";
 import { access } from "./access.mjs";
 import { createScheduler } from "./scheduler.mjs";
 const $ = (id) => document.getElementById(id);
 const { invoke } = window.__TAURI__.core;
 const main = document.querySelector("main"),
   dialog = document.getElementById("notice").closest("dialog"),
-  canvas = document.querySelector("canvas");
-const sliders = ["light", "contrast", "sat"];
+  canvas = document.querySelector("section canvas"),
+  histCanvas = $("histogram");
+const sliders = [
+  "light",
+  "contrast",
+  "highlights",
+  "shadows",
+  "temp",
+  "tint",
+  "sat",
+  "vibrance",
+  "skinSmooth",
+  "sharpen",
+  "bgBlur",
+];
+const positiveSliders = new Set(["skinSmooth", "sharpen", "bgBlur"]);
 const sessionKey = "pk-editor-v1";
 const scheduler = createScheduler();
 let photos = [],
@@ -22,6 +50,9 @@ let photos = [],
   drag,
   guard,
   slider,
+  comparing = false,
+  zoomMode = "fit",
+  tetherTimer = null,
   loaded = false,
   busy = false,
   exporting = false,
@@ -81,7 +112,7 @@ function options() {
   $("presets").replaceChildren(
     new Option(lang.empty, ""),
     ...presets.map(
-      (_, i) => new Option(lang.presets + " " + (i + 1), String(i)),
+      (p, i) => new Option(p?.name || lang.presets + " " + (i + 1), String(i)),
     ),
   );
 }
@@ -92,8 +123,12 @@ function language(code) {
   document
     .querySelectorAll("[data-t]")
     .forEach((el) => (el.textContent = lang[el.dataset.t]));
+  document
+    .querySelectorAll("[data-placeholder]")
+    .forEach((el) => (el.placeholder = lang[el.dataset.placeholder]));
   options();
   showQueue();
+  $("tether").textContent = tetherTimer ? lang.tetherStop : lang.tether;
   tool(mode);
   guard?.refresh();
   displayReferences();
@@ -101,24 +136,66 @@ function language(code) {
 $("language").onchange = $("dialogLanguage").onchange = (e) =>
   language((localStorage.language = e.target.value));
 
+function drawHistogram() {
+  const ctx = histCanvas.getContext("2d");
+  ctx.clearRect(0, 0, histCanvas.width, histCanvas.height);
+  if (!preview || !canvas.width || !canvas.height) return;
+  const pCtx = canvas.getContext("2d", { willReadFrequently: true });
+  const data = pCtx.getImageData(0, 0, canvas.width, canvas.height).data;
+  const stride = Math.max(1, Math.floor((canvas.width * canvas.height) / 40000));
+  const hist = computeHistogram(data, 64, stride);
+  if (!hist.max) return;
+  const w = histCanvas.width,
+    h = histCanvas.height,
+    step = w / hist.bins;
+  const channels = [
+    [hist.r, "rgba(255,95,86,0.45)"],
+    [hist.g, "rgba(110,231,135,0.45)"],
+    [hist.b, "rgba(96,165,250,0.45)"],
+    [hist.luma, "rgba(240,244,248,0.65)"],
+  ];
+  for (const [arr, color] of channels) {
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    for (let i = 0; i < hist.bins; i++) {
+      const y = h - (arr[i] / hist.max) * (h - 4);
+      ctx.lineTo((i + 0.5) * step, y);
+    }
+    ctx.lineTo(w, h);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+}
+
 function render() {
-  const s = current?.settings || defaults();
+  const s = { ...defaults(), ...(current?.settings || {}) };
   $("matching").textContent = s.matching?.name || "";
   $("look").selectedIndex = s.matching ? 4 : s.look;
   $("addRef").disabled = !preview;
   for (const button of $("refs").querySelectorAll(".match"))
     button.disabled = !preview;
-  for (const key of sliders) $(key + "Value").value = $(key).value = s[key];
+  for (const key of sliders) $(key + "Value").value = $(key).value = s[key] || 0;
   for (const el of document.querySelectorAll(
     "aside input,aside select,aside button,#tools button",
   ))
     el.disabled = !current;
+  $("importPresets").disabled = false;
+  $("exportPresets").disabled = !presets.length;
   $("face").disabled = !preview || exporting;
   $("clear").disabled = !photos.length || exporting;
   $("export").disabled = !current || exporting;
   $("resume").disabled = exporting;
   $("format").disabled = !current || exporting;
+  $("quality").hidden = $("format").value !== "jpg";
+  $("quality").disabled = !current || exporting;
   $("destination").disabled = !current || exporting;
+  $("compare").disabled = !preview;
+  $("compare").setAttribute("aria-pressed", String(comparing));
+  $("autoFace").disabled = !preview;
+  $("zoom").disabled = !preview;
+  $("tether").setAttribute("aria-pressed", String(!!tetherTimer));
+  $("tether").textContent = tetherTimer ? lang.tetherStop : lang.tether;
   $("undo").disabled = !current?.undo.length;
   $("redo").disabled = !current?.redo.length;
   $("unmask").hidden = !s.mask;
@@ -132,17 +209,35 @@ function render() {
     const targetPreview = preview;
     const settingsSnapshot = targetPhoto.settings;
     const opaque = $("format").value === "jpg";
+    const split = comparing ? 0.5 : null;
     scheduler.schedulePreview(rev, () => {
       if (current !== targetPhoto || preview !== targetPreview) return;
       try {
-        draw(canvas, targetPreview, settingsSnapshot, luts, 1500, opaque);
+        draw(canvas, targetPreview, settingsSnapshot, luts, 1500, opaque, split);
+        applyZoom();
+        drawHistogram();
       } catch {
         message(lang.bad);
       }
     });
   } else {
     scheduler.cancelPreview();
+    applyZoom();
+    drawHistogram();
   }
+}
+function applyZoom() {
+  const stage = canvas.parentNode;
+  if (!preview || zoomMode === "fit") {
+    stage.classList.remove("zoomed");
+    canvas.style.width = "";
+    canvas.style.height = "";
+    return;
+  }
+  const factor = Number(zoomMode) || 1;
+  stage.classList.add("zoomed");
+  canvas.style.width = Math.round(canvas.width * factor) + "px";
+  canvas.style.height = Math.round(canvas.height * factor) + "px";
 }
 function update(changes, merge = false) {
   mutate(current, { ...current.settings, ...changes }, merge);
@@ -156,7 +251,7 @@ for (const key of sliders) {
     name = document.createElement("span");
   name.dataset.t = key;
   input.type = "range";
-  input.min = -100;
+  input.min = positiveSliders.has(key) ? 0 : -100;
   input.max = 100;
   input.id = key;
   label.htmlFor = key;
@@ -194,8 +289,85 @@ for (const direction of ["undo", "redo"])
     render();
     persist();
   };
+$("compare").onclick = () => {
+  comparing = !comparing;
+  render();
+};
+$("zoom").onchange = () => {
+  zoomMode = $("zoom").value;
+  applyZoom();
+};
+$("autoFace").onclick = () =>
+  task(async () => {
+    if (!preview || !current) return;
+    const sampleCanvas = document.createElement("canvas");
+    const scale = Math.min(1, 160 / Math.max(preview.naturalWidth, preview.naturalHeight));
+    const sw = Math.max(1, Math.round(preview.naturalWidth * scale));
+    const sh = Math.max(1, Math.round(preview.naturalHeight * scale));
+    sampleCanvas.width = sw;
+    sampleCanvas.height = sh;
+    const sCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+    sCtx.drawImage(preview, 0, 0, sw, sh);
+    const rgba = sCtx.getImageData(0, 0, sw, sh).data;
+    sampleCanvas.width = 0;
+    const faces = await invoke("ai_detect_faces", rgba.buffer, {
+      headers: { "x-width": String(sw), "x-height": String(sh) },
+    });
+    if (!faces?.length) {
+      message(lang.noFaceFound);
+      return;
+    }
+    const { x, y, w, h } = faces[0];
+    update({ mask: { x, y, w, h } });
+  });
+async function stopTether() {
+  if (tetherTimer) {
+    clearInterval(tetherTimer);
+    tetherTimer = null;
+  }
+  try {
+    await invoke("camera_disconnect");
+  } catch {
+    // Ignore disconnect failures when already closed.
+  }
+  render();
+}
+$("tether").onclick = () =>
+  task(async () => {
+    if (tetherTimer) {
+      await stopTether();
+      message("");
+      return;
+    }
+    const connected = await invoke("camera_connect_folder", {
+      autoImport: true,
+      applyActivePreset: false,
+    });
+    if (!connected) return;
+    message(lang.tetherConnected);
+    tetherTimer = setInterval(async () => {
+      if (dialog.open) return stopTether();
+      try {
+        const incoming = await invoke("camera_poll");
+        if (incoming?.length) {
+          const startIdx = photos.length;
+          incoming.forEach(append);
+          persist();
+          if (!exporting) await select(photos[startIdx]);
+        }
+      } catch (e) {
+        if (guard.failure(e)) await stopTether();
+      }
+    }, 1500);
+    render();
+  });
 window.addEventListener("keydown", (e) => {
   if (main.inert || !current) return;
+  if (e.target.tagName === "INPUT") return;
+  if (e.key === "\\") {
+    comparing = !comparing;
+    return render();
+  }
   if (e.key === "Escape") return tool(null);
   if (!(e.ctrlKey || e.metaKey) || !["z", "y"].includes(e.key.toLowerCase()))
     return;
@@ -331,27 +503,68 @@ $("reset").onclick = () => {
   update(defaults());
 };
 $("save").onclick = () => {
-  presets.push({ ...current.settings });
+  const name = $("presetName").value.trim();
+  const preset = normalizePreset(
+    { ...current.settings, ...(name ? { name } : {}) },
+    "",
+  );
+  presets.push(preset);
+  $("presetName").value = "";
   localStorage.presets = JSON.stringify(presets);
   options();
   $("presets").selectedIndex = presets.length;
+  $("exportPresets").disabled = !presets.length;
 };
 $("presets").onchange = () => {
-  if ($("presets").value)
-    update({ ...defaults(), ...presets[$("presets").value] });
+  if ($("presets").value) {
+    const picked = normalizePreset(presets[$("presets").value]);
+    if (picked) {
+      const { name: _name, ...settings } = picked;
+      update(settings);
+    }
+  }
 };
 $("remove").onclick = () => {
   if (!$("presets").value) return;
   presets.splice(+$("presets").value, 1);
   localStorage.presets = JSON.stringify(presets);
   options();
+  $("exportPresets").disabled = !presets.length;
+};
+$("exportPresets").onclick = () => {
+  if (!presets.length) return;
+  const blob = new Blob([serializePresetBundle(presets)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "pk-foto-presets.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+$("importPresets").onclick = () => $("presetFile").click();
+$("presetFile").onchange = async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = "";
+  if (!file) return;
+  try {
+    const imported = parsePresetBundle(await file.text());
+    presets.push(...imported);
+    localStorage.presets = JSON.stringify(presets);
+    options();
+    $("exportPresets").disabled = !presets.length;
+    message(lang.presetImported + " (" + imported.length + ")");
+  } catch {
+    message(lang.presetError);
+  }
 };
 
 async function exportOne(
   { id, name, settings },
   format,
   face = false,
-  { cooperative = false, shouldCancel = () => false } = {},
+  { cooperative = false, shouldCancel = () => false, quality = 0.95 } = {},
 ) {
   const jpeg = format === "jpg";
   if (cooperative && scheduler.shouldYield())
@@ -377,7 +590,7 @@ async function exportOne(
       await scheduler.yieldToInteractive();
     if (shouldCancel()) return false;
     const blob = await new Promise((resolve) =>
-      out.toBlob(resolve, jpeg ? "image/jpeg" : "image/png", 0.95),
+      out.toBlob(resolve, jpeg ? "image/jpeg" : "image/png", quality),
     );
     if (!blob) throw Error("Encode failed");
     const stem = Array.from(
@@ -402,7 +615,9 @@ $("face").onclick = () =>
     if (!(await invoke("choose_output", { source: false, subfolder: false })))
       return;
     try {
-      await exportOne(current, "jpg", true);
+      await exportOne(current, "jpg", true, {
+        quality: Number($("quality").value) || 0.95,
+      });
       message(lang.done + " · JPEG");
     } catch (e) {
       if (!guard.failure(e)) message(lang.failure);
@@ -423,6 +638,7 @@ async function runBackgroundExport(total) {
       const done = await exportOne(queue.jobs[0], queue.format, false, {
         cooperative: true,
         shouldCancel,
+        quality: queue.quality || 0.95,
       });
       if (!done) {
         if (exportPaused) message(lang.exportPaused);
@@ -451,6 +667,7 @@ async function batch(resume) {
     ? queue
     : {
         format: $("format").value,
+        quality: Number($("quality").value) || 0.95,
         destination: $("destination").value,
         jobs: photos.map(({ id, name, settings }) => ({
           id,

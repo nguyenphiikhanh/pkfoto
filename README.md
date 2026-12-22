@@ -4,6 +4,8 @@ Bản thử nghiệm Tauri 2, ưu tiên **Windows x64**. macOS Intel và Apple S
 
 - [Checklist chuyển đổi](docs/checklist.md)
 - [Danh sách chức năng, IPC và API Windows gốc](docs/windows-inventory.md)
+- [Kế hoạch thay thế DLL, SDK và model (Windows & macOS)](docs/engine-migration-plan.md)
+- [Kiến trúc cục bộ & phạm vi đám mây](docs/cloud-sync-spec.md)
 - [Kết quả đo và cách so sánh hiệu năng](docs/performance.md)
 - [Cấp phép trên Windows](docs/licensing.md)
 - [Đóng gói và phát hành NSIS](docs/windows-release.md)
@@ -35,9 +37,9 @@ Sau khi kích hoạt, chọn **Hardware** hoặc **Phần cứng** ở thanh tr�
 ## Tính năng hiện có
 
 - Nhập và xem trước JPEG, PNG, WebP, BMP, TIFF. TIFF và RAW (qua codec WIC trên Windows) tự áp dụng hướng EXIF và chuyển đổi hồ sơ ICC RGB về sRGB (`moxcms`). Luồng RAW hiện dùng ảnh RGBA 8 bit, chưa có quy trình phát triển RAW chuyên dụng.
-- Cắt ảnh và tạo mặt nạ elip bằng thao tác kéo. Chỉnh phơi sáng, tương phản, độ bão hòa, dùng bốn bảng màu, lưu preset, hoàn tác và làm lại.
+- Cắt ảnh và tạo mặt nạ elip bằng thao tác kéo hoặc nút **Tự chọn khuôn mặt** (`ai_detect_faces`). Chỉnh phơi sáng, tương phản, vùng sáng, vùng tối, nhiệt độ màu, sắc thái, độ bão hòa, độ rực màu (bảo vệ tông da), làm mịn da bảo toàn biên, độ nét, xóa phông nền bokeh, dùng bốn bảng màu, xem biểu đồ màu RGB, phóng to/thu nhỏ, so sánh Trước/Sau (`\`), chụp kết nối qua thư mục hot-folder, lưu/đặt tên/nhập-xuất JSON preset, hoàn tác và làm lại.
 - Lưu tối đa 300 mẫu màu dưới dạng ảnh thu nhỏ và thống kê kênh màu trong IndexedDB. Hiệu ứng chuyển màu sử dụng thống kê RGB. Có thể xuất JPEG mẫu với hậu tố _FaceMau.
-- Xuất hàng loạt chạy nền không khóa trình chỉnh sửa (tự nhường cho thao tác xem trước và hỗ trợ tạm dừng/tiếp tục), hỗ trợ JPEG 95%, PNG, TIFF và BMP, chọn thư mục đích hoặc thư mục PK-Foto cạnh ảnh gốc, đánh số trùng từ (2). Khi xuất, JPEG/PNG giữ metadata EXIF đã chuẩn hóa (đặt lại hướng ảnh về 1, cập nhật kích thước, bỏ thumbnail cũ) và nhúng hồ sơ sRGB ICC (JPEG/PNG/TIFF).
+- Xuất hàng loạt chạy nền không khóa trình chỉnh sửa (tự nhường cho thao tác xem trước và hỗ trợ tạm dừng/tiếp tục), hỗ trợ JPEG (chọn chất lượng 85%–100%, mặc định 95%), PNG, TIFF và BMP, chọn thư mục đích hoặc thư mục PK-Foto cạnh ảnh gốc, đánh số trùng từ (2). Khi xuất, JPEG/PNG giữ metadata EXIF đã chuẩn hóa (đặt lại hướng ảnh về 1, cập nhật kích thước, bỏ thumbnail cũ) và nhúng hồ sơ sRGB ICC (JPEG/PNG/TIFF).
 - Phục hồi ảnh đang chọn, thiết lập chỉnh sửa và hàng đợi khi mở lại. Giữ file nguồn tại vị trí cũ. Lịch sử hoàn tác chỉ có trong phiên hiện tại. Khi tiếp tục xuất, chọn lại thư mục đích nếu cần. Nếu ứng dụng bị dừng sau khi ghi file và trước khi lưu tiến độ, có thể xuất thêm một bản đánh số.
 - Mặc định tiếng Anh, tùy chọn tiếng Việt. Khi thêm ngôn ngữ, cập nhật web/text.mjs, hai danh sách chọn ngôn ngữ và kiểm thử khóa dịch.
 
@@ -50,7 +52,7 @@ Sau khi kích hoạt, chọn **Hardware** hoặc **Phần cứng** ở thanh tr�
 
 ## Điều kiện phát hành
 
-Workflow Desktop mặc định build Windows. Cần cấu hình PK_CDN, PK_LICENSE_URL, PK_PUBLIC_KEY và bí mật ký updater. Tăng đồng bộ phiên bản package.json, lockfile, Cargo.toml và tauri.conf.json. Xác nhận định danh tạm `app.pkfoto.desktop` trước khi phát hành, đồng thời cập nhật đường dẫn cache của --prepare-packs nếu thay định danh.
+Workflow Desktop mặc định build Windows. Cần cấu hình PK_CDN, PK_LICENSE_URL, PK_PUBLIC_KEY và bí mật ký updater. Tăng đồng bộ phiên bản package.json, lockfile, Cargo.toml và tauri.conf.json. Xác nhận định danh tạm `app.pkfoto.desktop` trước khi phát hành (`--prepare-packs` tự đọc định danh trực tiếp từ `tauri.conf.json`).
 
 Bộ cài NSIS gọi trình tải bộ màu và dọn dẹp cache/gói cũ không còn dùng sau khi xác minh hash, phần khởi động thử lại nếu cần. Bản release yêu cầu kết nối để kiểm tra cập nhật và key. Khi có bản mới, ứng dụng yêu cầu cài tại chỗ, dọn sạch thành phần thừa và khởi động lại. Không dùng bản thử với địa chỉ .invalid hoặc khóa ký tạm để phân phối.
 

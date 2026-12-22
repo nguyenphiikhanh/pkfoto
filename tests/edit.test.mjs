@@ -74,8 +74,185 @@ test("Undo coalesces a slider drag and clears redo on a new edit", () => {
   assert.equal(p.redo.length, 0);
 });
 import { profile, matchCurve } from "../web/references.mjs";
-import { draw, drawAsync } from "../web/edit.mjs";
+import {
+  draw,
+  drawAsync,
+  computeHistogram,
+  applySpatialBuffer,
+} from "../web/edit.mjs";
 import { createScheduler } from "../web/scheduler.mjs";
+import { resumeDecision } from "../web/access.mjs";
+import {
+  normalizePreset,
+  serializePresetBundle,
+  parsePresetBundle,
+} from "../web/presets.mjs";
+test("Spatial portrait filters smooth skin noise, sharpen edges and blur outside mask", () => {
+  // 20x20 patch: warm skin tone with slight alternating texture noise inside mask.
+  const w = 20,
+    h = 20;
+  const skinBuf = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const noise = (x + y) % 2 === 0 ? 12 : -12;
+      skinBuf[i] = 200 + noise;
+      skinBuf[i + 1] = 150 + noise;
+      skinBuf[i + 2] = 120 + noise;
+      skinBuf[i + 3] = 255;
+    }
+  }
+  const smoothed = applySpatialBuffer(
+    skinBuf.slice(),
+    w,
+    h,
+    { ...defaults(), skinSmooth: 90 },
+    { x: 0, y: 0, w: 1, h: 1 },
+  );
+  const centerA = (10 * w + 10) * 4;
+  const centerB = (10 * w + 11) * 4;
+  const rawDiff = Math.abs(skinBuf[centerA] - skinBuf[centerB]);
+  const smoothDiff = Math.abs(smoothed[centerA] - smoothed[centerB]);
+  assert.ok(smoothDiff < rawDiff);
+
+  // Background blur preserves pixels well inside subject ellipse while softening outer background checkerboard.
+  const bgBuf = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const v = (x + y) % 2 === 0 ? 220 : 40;
+      bgBuf[i] = bgBuf[i + 1] = bgBuf[i + 2] = v;
+      bgBuf[i + 3] = 255;
+    }
+  }
+  const blurred = applySpatialBuffer(
+    bgBuf.slice(),
+    w,
+    h,
+    { ...defaults(), bgBlur: 100 },
+    { x: 0.35, y: 0.35, w: 0.3, h: 0.3 },
+  );
+  // Center pixel inside subject stays untouched.
+  assert.equal(blurred[(10 * w + 10) * 4], bgBuf[(10 * w + 10) * 4]);
+  // Corner background pixel is blended toward the local mean (~130).
+  assert.ok(Math.abs(blurred[0] - 130) < Math.abs(bgBuf[0] - 130));
+});
+test("Temperature, tint, shadows, highlights, vibrance and histogram behave predictably", () => {
+  // Warm temperature boosts red and reduces blue while preserving alpha.
+  const warm = adjust(
+    new Uint8ClampedArray([120, 120, 120, 200]),
+    { ...defaults(), temp: 60 },
+    colors[0],
+  );
+  assert.ok(warm[0] > 120 && warm[2] < 120 && warm[3] === 200);
+
+  // Shadows lift dark tones more strongly than bright tones; highlights pull bright tones cleanly.
+  const dark = adjust(
+    new Uint8ClampedArray([30, 30, 30, 255]),
+    { ...defaults(), shadows: 80 },
+    colors[0],
+  );
+  assert.ok(dark[0] > 50);
+  const bright = adjust(
+    new Uint8ClampedArray([230, 230, 230, 255]),
+    { ...defaults(), highlights: -80 },
+    colors[0],
+  );
+  assert.ok(bright[0] < 205);
+
+  // Skin-protective vibrance boosts saturated blues more gently on skin tones (R > G > B).
+  const skin = adjust(
+    new Uint8ClampedArray([190, 145, 115, 255]),
+    { ...defaults(), vibrance: 80 },
+    colors[0],
+  );
+  const sky = adjust(
+    new Uint8ClampedArray([115, 145, 190, 255]),
+    { ...defaults(), vibrance: 80 },
+    colors[0],
+  );
+  const skinSpread = skin[0] - skin[2] - (190 - 115);
+  const skySpread = sky[2] - sky[0] - (190 - 115);
+  assert.ok(skySpread > skinSpread && skinSpread > 0);
+
+  // Histogram counts non-transparent pixels accurately across bins.
+  const hist = computeHistogram(
+    new Uint8ClampedArray([0, 0, 0, 255, 255, 255, 255, 255, 128, 128, 128, 0]),
+    64,
+  );
+  assert.equal(hist.luma[0], 1);
+  assert.equal(hist.luma[63], 1);
+  assert.equal(hist.max, 1);
+});
+test("Presets normalize legacy aliases, clamp ranges and roundtrip JSON bundles", () => {
+  const legacy = normalizePreset({
+    name: "Studio Warm",
+    exposure: 18,
+    saturation: -12,
+    temperature: 25,
+    highlight: -40,
+    shadow: 150,
+    look: 99,
+  });
+  assert.equal(legacy.name, "Studio Warm");
+  assert.equal(legacy.light, 18);
+  assert.equal(legacy.sat, -12);
+  assert.equal(legacy.temp, 25);
+  assert.equal(legacy.highlights, -40);
+  assert.equal(legacy.shadows, 100);
+  assert.equal(legacy.look, 0);
+
+  const json = serializePresetBundle([legacy]);
+  const parsed = parsePresetBundle(json);
+  assert.equal(parsed.length, 1);
+  assert.deepEqual(parsed[0], legacy);
+  assert.throws(() => parsePresetBundle("not-json"));
+});
+test("Resume policy avoids interrupting active edits while catching expired leases after sleep", () => {
+  assert.equal(
+    resumeDecision({
+      dialogOpen: true,
+      initialized: true,
+      nowMs: 50_000,
+      leaseEndMs: 100_000,
+      lastCheckedMs: 0,
+    }),
+    "ignore",
+  );
+  // Rapid Alt-Tab within 15s throttle does not spam checks or flash a modal.
+  assert.equal(
+    resumeDecision({
+      dialogOpen: false,
+      initialized: true,
+      nowMs: 10_000,
+      leaseEndMs: 100_000,
+      lastCheckedMs: 5_000,
+    }),
+    "ignore",
+  );
+  // Returning after 15s renews silently without locking the editor.
+  assert.equal(
+    resumeDecision({
+      dialogOpen: false,
+      initialized: true,
+      nowMs: 30_000,
+      leaseEndMs: 100_000,
+      lastCheckedMs: 5_000,
+    }),
+    "renew",
+  );
+  // Waking from sleep past lease expiry immediately flags expiration.
+  assert.equal(
+    resumeDecision({
+      dialogOpen: false,
+      initialized: true,
+      nowMs: 120_000,
+      leaseEndMs: 100_000,
+      lastCheckedMs: 5_000,
+    }),
+    "expired",
+  );
+});
 test("Profiles ignore transparency, keep neutral masters and shift toward a warm reference", () => {
   const source = profile([128, 128, 128, 255, 255, 255, 255, 0]);
   assert.deepEqual(source, [

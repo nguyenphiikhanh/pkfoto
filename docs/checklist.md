@@ -8,7 +8,7 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 
 - [x] Ghi yêu cầu Windows trước trong [.agent](../.agent/README.md) và tách luồng phát hành Windows khỏi Mac.
 
-- [x] Tách PK-Foto thành thư mục cùng cấp với LK Magic-WIN, có Git riêng và nhánh main.
+- [x] Tách PK-Foto thành thư mục cùng cấp với LK Magic-WIN, có Git riêng và nhánh master.
 - [x] Khởi tạo ứng dụng Tauri 2 và Rust, dùng WebView hệ thống.
 - [x] Đặt tên ứng dụng, tiêu đề cửa sổ và biểu tượng PK-Foto.
 - [x] Tách giao diện, mã Rust, script đóng gói và kiểm thử thành các thư mục riêng.
@@ -21,10 +21,10 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 ## Chỉnh sửa và xuất ảnh
 
 - [x] Nhập nhiều ảnh JPEG, PNG, WebP và xem trước bằng WebView.
-- [x] Điều chỉnh phơi sáng, tương phản và độ bão hòa.
+- [x] Điều chỉnh phơi sáng, tương phản, vùng sáng, vùng tối, nhiệt độ màu, sắc thái, độ bão hòa và độ rực màu (bảo vệ tông da), kèm biểu đồ màu RGB và xem so sánh Trước/Sau.
 - [x] Cung cấp bốn lựa chọn màu và nút đặt lại.
-- [x] Lưu, áp dụng, xóa preset và sao chép thiết lập cho toàn bộ ảnh.
-- [x] Chọn thư mục đích và xuất JPEG tuần tự ở chất lượng 95%, tránh ghi đè.
+- [x] Lưu, đặt tên, áp dụng, xóa, nhập/xuất JSON preset (chuẩn hóa khóa tương thích) và sao chép thiết lập cho toàn bộ ảnh.
+- [x] Chọn thư mục đích, tùy chọn chất lượng JPEG (85%/90%/95%/100%) và xuất nền không ghi đè.
 - [x] Thêm bộ đọc TIFF, BMP và đường đọc RAW qua codec WIC trên Windows.
 - [ ] Kiểm thử RAW với file máy ảnh thật và các bộ codec Windows, kiểm tra hướng ảnh, độ sâu màu và độ phân giải (đã bổ sung đọc hướng EXIF và ICC từ WIC trong `raw.rs`).
 - [x] Bổ sung chuyển đổi ICC về sRGB (`moxcms`), nhúng hồ sơ sRGB ICC cho JPEG/PNG/TIFF và giữ metadata EXIF đã chuẩn hóa (đặt lại hướng ảnh, cập nhật kích thước, bỏ thumbnail cũ) cho JPEG/PNG. Đã kiểm thử đơn vị lõi Rust.
@@ -36,18 +36,23 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 - [x] Khôi phục các tác vụ còn chờ sau khi tải lại, yêu cầu chọn lại thư mục đích. Đã thử với IPC mô phỏng.
 - [x] Lưu, áp dụng và xóa tối đa 300 mẫu màu cục bộ. Ghép màu bằng thống kê RGB.
 - [x] Xuất JPEG hiện tại với hậu tố _FaceMau, tránh trùng tên.
-- [ ] Tương thích preset cũ, nhận diện khuôn mặt và đối chiếu kết quả ghép màu với engine gốc.
+- [x] Bổ sung bộ nhận diện vùng khuôn mặt/chân dung thuần Rust (`pk-photo-core::portrait`) kèm lệnh `ai_detect_faces`, làm mịn da bảo toàn biên, tăng độ nét, xóa phông bokeh ngoài mặt nạ elip, phóng to/thu nhỏ (`Fit`/`50%`/`100%`/`200%`) và chuẩn hóa preset JSON. Đã kiểm thử đơn vị Rust và JS.
+- [ ] Tương thích định dạng preset nhị phân/cũ của LK Magic, nối model nhận diện khuôn mặt ONNX thật và đối chiếu kết quả ghép màu với engine gốc.
 
 ## Đối chiếu tính năng LK Magic
 
 - [x] Quét riêng mã giải nén và bản đóng gói bằng rust-anything, ghi nhận khác biệt.
 - [x] Chọn LK Magic Windows 3.12.10 đóng gói làm chuẩn. [Danh sách ban đầu](windows-inventory.md) gồm 372 tên IPC và 157 binding native.
 - [ ] Kiểm tra các kênh động và xác minh hành vi trên LK Magic đang chạy.
-- [ ] Kiểm kê model, SDK, quyền phân phối và phương án thay thế DLL Windows trên macOS.
-- [ ] Tích hợp chỉnh da, khuôn mặt và trang điểm bằng AI.
-- [ ] Tích hợp xử lý nền, trang phục và các bộ lọc còn thiếu.
-- [ ] Tích hợp kết nối máy ảnh trên Windows và macOS.
-- [ ] Hoàn thiện đăng nhập và dịch vụ đám mây tương ứng.
+- [x] Lập bảng kiểm kê DLL, model, ranh giới bản quyền và phương án thay thế Windows x64 / macOS ([kế hoạch thay thế engine](engine-migration-plan.md)).
+- [ ] Xác minh pháp lý từng model/SDK thương mại (EDSDK, RAW) và chốt bộ model AI được phép phân phối.
+- [x] Xây dựng bộ điều phối pipeline AI (`pk-photo-core::ai_pipeline`), lệnh Tauri (`ai_runtime_status`, `ai_detect_faces`, `ai_cancel_load`, `ai_invalidate_gpu`) và hiển thị telemetry runtime AI trong hộp thoại Phần cứng. Đã kiểm thử đơn vị lõi Rust.
+- [ ] Tích hợp chỉnh da, khuôn mặt và trang điểm bằng model AI thật (ONNX Runtime / DirectML).
+- [ ] Tích hợp xử lý nền (matting AI), trang phục và các bộ lọc chuyên sâu còn thiếu.
+- [x] Xây dựng mô-đun chụp kết nối máy ảnh (`pk-photo-core::camera`, `src-tauri/src/camera.rs`) hỗ trợ hot-folder tethered shooting ngay trên Windows/macOS cùng khung adapter cho Canon EDSDK / macOS ImageCaptureCore. Đã kiểm thử đơn vị lõi Rust.
+- [ ] Tích hợp SDK máy ảnh thật (Canon EDSDK trên Windows, ImageCaptureCore/EDSDK trên macOS) và kiểm thử với thân máy thật.
+- [x] Xác định kiến trúc ưu tiên cục bộ và ranh giới dịch vụ đám mây/đồng bộ ([đặc tả cloud-sync](cloud-sync-spec.md)), tách biệt hoàn toàn khỏi luồng cấp phép.
+- [ ] Triển khai đăng nhập tài khoản và dịch vụ đám mây tùy chọn khi có phạm vi sản phẩm.
 - [ ] So sánh kết quả trên cùng bộ ảnh và quy trình thao tác với bản LK Magic chuẩn.
 
 ## Hiệu năng AI và GPU trên Windows x64
@@ -69,10 +74,13 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 - [x] Tạo bộ màu có tên theo hash, tải ở lần mở đầu tiên, kiểm tra SHA-256 và lưu cache.
 - [x] Viết script gom bộ cài, gói cập nhật và tạo latest.json. Đã thử với dữ liệu mô phỏng.
 - [x] Thêm hook NSIS gọi --prepare-packs, xác minh bộ màu theo hash trong lúc cài và thử lại khi mở.
-- [ ] Xác nhận Windows tải đúng từ R2 trên máy sạch, đo lượng tải và thử sai hash.
-- [ ] Tải gói khi cài trên macOS.
-- [ ] Tách model và tài nguyên lớn theo nền tảng khi tích hợp engine.
-- [ ] Cấu hình domain HTTPS, bucket R2 và chính sách không cache latest.json.
+- [ ] Xác nhận Windows tải đúng từ R2 trên máy sạch, đo lượng tải và thử sai hash (đã có script QA `scripts/verify-windows-install.ps1`).
+- [x] Hỗ trợ `--prepare-packs` cho macOS (`~/Library/Application Support/<identifier>`) kèm script `scripts/macos-prepare-packs.sh` dùng chung bộ xác minh và dọn cache với Windows.
+- [ ] Kiểm thử tải gói khi cài đặt thật trên macOS.
+- [x] Bổ sung cơ chế tách và đóng gói tài nguyên/model theo từng nền tảng (`assets-<target>.json` theo SHA-256 trong `scripts/stage.mjs` và `pk-photo-core::packs`). Đã kiểm thử đơn vị đóng gói và lõi Rust.
+- [ ] Đóng gói model AI thật theo nền tảng khi tích hợp engine.
+- [x] Viết công cụ kiểm tra và lập kế hoạch phát hành Cloudflare R2 (`scripts/publish-r2.mjs`) tự động loại `dev.json`, xác minh SHA-256, đặt `no-store` cho manifest và đẩy `latest.json` sau cùng. Đã kiểm thử đơn vị.
+- [ ] Cấu hình domain HTTPS, bucket R2 thật và áp dụng chính sách không cache `latest.json`.
 - [x] Biên dịch chéo NSIS x64 và tạo chữ ký updater thử nghiệm trên Linux. [Kích thước đo được](performance.md) là 2,37 MiB.
 - [ ] Build MSVC, ký Authenticode và chạy thử cài đặt NSIS trên Windows x64 thật.
 - [ ] Build, ký, notarize và cài thử DMG trên Mac Apple Silicon.
@@ -83,21 +91,23 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 ## Cập nhật bắt buộc
 
 - [x] Ghi [đặc tả dọn dẹp sau cập nhật](../.agent/update-cleanup.md) yêu cầu mọi bản cập nhật dọn sạch file, gói/model cũ, file tạm và thư mục thừa, không làm phình dung lượng máy.
-- [x] Kiểm tra phiên bản khi mở, khi trở lại giao diện và khi gia hạn phiên cấp phép (tối đa 15 phút).
+- [x] Kiểm tra phiên bản khi mở, khi trở lại giao diện/focus/thức dậy từ sleep (làm mới nền không ngắt xuất hàng loạt) và khi gia hạn phiên cấp phép (tối đa 15 phút).
 - [x] Khóa giao diện khi có bản mới hoặc khi kiểm tra thất bại, cho phép thử lại.
 - [x] Tích hợp Tauri Updater để xác minh chữ ký, cài tại chỗ và khởi động lại.
 - [x] Cài đặt dọn dẹp tự động bộ nhớ đệm gói màu, model cũ, thư mục tạm `updates/` và thư mục rỗng (`pk-photo-core::cleanup`) sau khi xác minh gói hoạt động; không đi theo symlink/reparse point và giữ nguyên dữ liệu người dùng. Đã kiểm thử đơn vị lõi Rust và bổ sung bước kiểm tra trong `installer-smoke.ps1`.
-- [ ] Tạo và sao lưu cặp khóa updater, cấu hình biến và secrets cho workflow.
+- [x] Bổ sung công cụ kiểm tra điều kiện phát hành `scripts/release-preflight.mjs` (đồng bộ phiên bản, HTTPS sản phẩm, khóa ký updater, `.gitignore`, cảnh báo định danh tạm). Đã kiểm thử đơn vị.
+- [ ] Tạo và sao lưu cặp khóa updater thật, cấu hình biến và secrets cho workflow.
 - [x] Lưu cài đặt chỉnh ảnh, ảnh đang chọn và hàng đợi cục bộ, phục hồi khi mở lại nếu còn file nguồn.
 - [ ] Xác minh khôi phục sau cập nhật thật, mất điện hoặc đầy dung lượng.
 - [ ] Thử nâng cấp từ bản cũ trên Windows và hai kiến trúc Mac mà không gỡ ứng dụng, đối chiếu cây thư mục cài đặt và dữ liệu ứng dụng đảm bảo không còn file/thư mục thừa.
-- [ ] Kiểm thử mất mạng, chữ ký sai, tải gián đoạn và cache hỏng.
+- [x] Kiểm thử đơn vị mất mạng, sai SHA-256, vượt giới hạn kích thước, tải gián đoạn và tự phục hồi cache hỏng không để lại file tạm (`pk-photo-core::packs`).
+- [ ] Kiểm thử chữ ký updater sai, mất mạng và tải gián đoạn trong luồng nâng cấp thật trên Windows và macOS.
 
 ## Kiểm thử
 
-- [x] Chạy 10 kiểm thử giao diện/màu/lập lịch, 5 kiểm thử đóng gói, 6 kiểm thử dịch vụ key, 17 kiểm thử lõi Rust.
+- [x] Chạy 14 kiểm thử giao diện/màu/bộ lọc/chân dung/preset/lập lịch/gia hạn, 8 kiểm thử đóng gói/R2/preflight, 8 kiểm thử dịch vụ key, 26 kiểm thử lõi Rust (tên tiếng Việt, quyền ghi chỉ đọc, ICC/EXIF, tải gói & dọn cache, phần cứng, vòng đời/pipeline AI, nhận diện chân dung, camera tethered).
 - [x] Chạy rust-anything diff trên safeName và stem với cầu nối thử nghiệm, khớp 272/272 ca.
-- [x] Đo riêng bước ghi 24 JPEG và vòng lặp chỉnh màu 24 MP, xem [báo cáo](performance.md).
+- [x] Đo riêng bước ghi 24 JPEG, vòng lặp chỉnh màu 24 MP và độ trễ xem trước/xuất hợp tác (`tests/bench-preview.mjs`), xem [báo cáo](performance.md).
 - [x] Kiểm tra giao diện, nhập hai ảnh, preset, xuất JPEG và khóa cập nhật trong Chromium với Tauri mô phỏng.
 - [x] Chạy cargo check cho Windows x64 ở chế độ debug và release.
 - [ ] Chạy kiểm tra native trên macOS. Lần kiểm tra chéo từ Linux dừng ở thư viện Objective-C.
@@ -108,10 +118,11 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 
 - [x] Ghi [đặc tả cấp phép và phương án tạo key](../.agent/licensing.md).
 - [ ] Chốt thời điểm bắt đầu tính hạn, chính sách mất mạng và đổi máy.
-- [x] Viết [dịch vụ Node.js và SQLite](licensing.md) tạo, xác minh, gia hạn và thu hồi key. Kiểm thử cục bộ.
+- [x] Viết [dịch vụ Node.js và SQLite](licensing.md) tạo, tra cứu trạng thái, xác minh, gia hạn, thu hồi key, bật WAL, sao lưu trực tuyến `backup`, endpoint `/healthz` và tắt êm. Kiểm thử cục bộ.
+- [x] Cung cấp bộ mẫu triển khai server cấp phép (`license-service/deploy/`: systemd hardened unit, Caddy TLS proxy ghi đè `X-Real-IP` và tắt log body, script sao lưu SQLite trực tuyến hàng ngày).
 - [ ] Cấu hình HTTPS, sao lưu, bí mật vận hành và triển khai server thật.
 - [x] Bổ sung màn hình kích hoạt bằng tiếng Anh và tiếng Việt trước khi dùng ứng dụng.
-- [x] Ràng buộc một key với một thông tin xác thực Windows CNG, kiểm thử hai yêu cầu kích hoạt cạnh tranh trên SQLite.
+- [x] Ràng buộc một key với một thông tin xác thực Windows CNG, kiểm thử hai yêu cầu kích hoạt cạnh tranh, sao chép dữ liệu ứng dụng sang máy khác và cài lại không gia hạn trên SQLite.
 - [ ] Xác minh trên hai máy Windows, chốt cách xử lý thiết bị không TPM và trường hợp mất thông tin xác thực.
 - [x] Kiểm tra quyền sử dụng trong Rust và khóa thao tác khi hết hạn.
 - [ ] Kiểm thử trên Windows theo các trường hợp trong đặc tả.

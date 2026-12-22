@@ -15,6 +15,7 @@
   <main inert>
     <nav>
       <button data-t="add" class="primary" id="add"></button>
+      <button data-t="tether" id="tether" aria-pressed="false"></button>
       <div id="list"></div>
       <button data-t="clear" id="clear"></button>
       <h3 data-t="colors"></h3>
@@ -27,6 +28,14 @@
         <button id="redo" data-t="redo"></button>
         <button id="crop" data-t="crop"></button>
         <button id="mask" data-t="mask"></button>
+        <button id="autoFace" data-t="autoFace"></button>
+        <button id="compare" data-t="compare" aria-pressed="false"></button>
+        <select id="zoom" aria-label="Zoom">
+          <option value="fit" data-t="zoomFit"></option>
+          <option value="0.5">50%</option>
+          <option value="1">100%</option>
+          <option value="2">200%</option>
+        </select>
       </div>
       <section>
         <canvas hidden></canvas>
@@ -48,6 +57,7 @@
           <h3 data-t="edit"></h3>
           <button data-t="reset" id="reset"></button>
         </div>
+        <canvas id="histogram" width="240" height="58" aria-label="Histogram"></canvas>
         <select id="look" aria-label="Profile">
           <option data-t="natural"></option>
           <option data-t="warm"></option>
@@ -57,11 +67,17 @@
         </select>
         <div id="sliders"></div>
         <h3 data-t="presets"></h3>
+        <input id="presetName" type="text" maxlength="60" data-placeholder="presetName" />
         <select id="presets" aria-label="Presets"></select>
         <div class="row">
           <button id="save" data-t="save"></button>
           <button id="remove" data-t="remove"></button>
         </div>
+        <div class="row">
+          <button id="importPresets" data-t="importPresets"></button>
+          <button id="exportPresets" data-t="exportPresets"></button>
+        </div>
+        <input id="presetFile" type="file" accept=".json,application/json" hidden />
         <button data-t="apply" id="apply"></button>
       </div>
       <footer>
@@ -76,6 +92,12 @@
             <option value="png">PNG</option>
             <option value="tif">TIFF</option>
             <option value="bmp">BMP</option>
+          </select>
+          <select id="quality" aria-label="JPEG quality">
+            <option value="0.85">85%</option>
+            <option value="0.9">90%</option>
+            <option value="0.95" selected>95%</option>
+            <option value="1">100%</option>
           </select>
           <button class="primary" id="export" data-t="export"></button>
         </div>

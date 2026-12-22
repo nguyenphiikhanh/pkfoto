@@ -89,6 +89,32 @@ fn check(state: &Shared<'_>) -> Result<(), String> {
     Ok(())
 }
 
+pub fn register_paths(
+    app: &tauri::AppHandle,
+    state: &Shared<'_>,
+    paths: &[PathBuf],
+) -> Result<Vec<Value>, String> {
+    let path = catalog(app)?;
+    let mut session = state.lock().map_err(err)?;
+    let mut map = read(&path)?;
+    let mut records = vec![];
+    for p in paths {
+        let name = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("Invalid name")?;
+        let id = uuid::Uuid::new_v4().to_string();
+        map.insert(id.clone(), p.to_owned());
+        records.push(json!({"id":id,"name":name}));
+    }
+    let mut tmp = NamedTempFile::new_in(path.parent().ok_or("No catalog folder")?).map_err(err)?;
+    serde_json::to_writer(&mut tmp, &map).map_err(err)?;
+    tmp.as_file().sync_all().map_err(err)?;
+    tmp.persist(path).map_err(err)?;
+    session.catalog = Some(map);
+    Ok(records)
+}
+
 #[tauri::command]
 pub async fn choose_images(app: tauri::AppHandle, state: Shared<'_>) -> Result<Vec<Value>, String> {
     check(&state)?;
@@ -104,26 +130,8 @@ pub async fn choose_images(app: tauri::AppHandle, state: Shared<'_>) -> Result<V
         return Ok(vec![]);
     };
     check(&state)?;
-    let path = catalog(&app)?;
-    let mut session = state.lock().map_err(err)?;
-    let mut map = read(&path)?;
-    let mut records = vec![];
-    for file in files {
-        let p = file.path();
-        let name = p
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or("Invalid name")?;
-        let id = uuid::Uuid::new_v4().to_string();
-        map.insert(id.clone(), p.to_owned());
-        records.push(json!({"id":id,"name":name}));
-    }
-    let mut tmp = NamedTempFile::new_in(path.parent().ok_or("No catalog folder")?).map_err(err)?;
-    serde_json::to_writer(&mut tmp, &map).map_err(err)?;
-    tmp.as_file().sync_all().map_err(err)?;
-    tmp.persist(path).map_err(err)?;
-    session.catalog = Some(map);
-    Ok(records)
+    let paths: Vec<PathBuf> = files.into_iter().map(|f| f.path().to_owned()).collect();
+    register_paths(&app, &state, &paths)
 }
 
 #[tauri::command]

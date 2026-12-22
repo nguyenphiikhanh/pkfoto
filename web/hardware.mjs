@@ -82,6 +82,30 @@ export function bindHardware(invoke, language, handleFailure) {
           add("dd", summary, list);
         }
       }
+      try {
+        const ai = await invoke("ai_runtime_status");
+        if (id === generation && ai && typeof ai === "object") {
+          add("h4", t.aiRuntime);
+          const aiList = add("dl", "");
+          row(
+            aiList,
+            "aiResident",
+            mib(ai.current_resident_bytes) + " / " + mib(ai.peak_resident_bytes),
+          );
+          row(
+            aiList,
+            "aiHitsLoads",
+            `${number.format(ai.cache_hits || 0)} / ${number.format(ai.physical_loads || 0)}`,
+          );
+          row(
+            aiList,
+            "aiEvictions",
+            `${number.format(ai.evictions || 0)} / ${number.format(ai.reloads || 0)}`,
+          );
+        }
+      } catch {
+        // Optional when running with minimal mock IPC.
+      }
       add("p", info.adapters?.length ? t.budgetNote : t.noAdapter);
     } catch (error) {
       if (id === generation && !handleFailure(error))

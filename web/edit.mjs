@@ -5,6 +5,14 @@ export const defaults = () => ({
   light: 0,
   contrast: 0,
   sat: 0,
+  temp: 0,
+  tint: 0,
+  highlights: 0,
+  shadows: 0,
+  vibrance: 0,
+  skinSmooth: 0,
+  sharpen: 0,
+  bgBlur: 0,
   crop: null,
   mask: null,
 });
@@ -47,16 +55,53 @@ export function move(photo, direction) {
   photo.settings = photo[direction].pop();
 }
 
+export function hasAdjustments(settings) {
+  return Boolean(
+    settings.matching ||
+      settings.look ||
+      settings.light ||
+      settings.contrast ||
+      settings.sat ||
+      settings.temp ||
+      settings.tint ||
+      settings.highlights ||
+      settings.shadows ||
+      settings.vibrance,
+  );
+}
+
+export function hasSpatialEffects(settings) {
+  return Boolean(settings.skinSmooth || settings.sharpen || settings.bgBlur);
+}
+
 // Combine channel transforms once per render. No temporary full-size frame is needed.
 export function transform(settings, lut) {
-  const exp = 2 ** (settings.light / 50);
-  const contrast = 1 + settings.contrast / 100;
-  const sat = 1 + settings.sat / 100;
+  const light = settings.light || 0;
+  const contrastVal = settings.contrast || 0;
+  const satVal = settings.sat || 0;
+  const temp = settings.temp || 0;
+  const tint = settings.tint || 0;
+  const highlights = settings.highlights || 0;
+  const shadows = settings.shadows || 0;
+  const vibrance = settings.vibrance || 0;
+
+  const exp = 2 ** (light / 50);
+  const contrast = 1 + contrastVal / 100;
+  const sat = 1 + satVal / 100;
   const index = (v) =>
     Math.max(0, Math.min(255, Math.round((v * exp - 128) * contrast + 128)));
-  if (sat === 1) {
-    const [r, g, b] = lut.map((channel) =>
-      Uint8Array.from({ length: 256 }, (_, v) => channel[index(v)]),
+
+  const rGain = 1 + temp * 0.0025 + tint * 0.0012;
+  const gGain = 1 - tint * 0.0022;
+  const bGain = 1 - temp * 0.0025 + tint * 0.0012;
+
+  // Fast channel-LUT path whenever only independent per-channel adjustments are active.
+  if (satVal === 0 && highlights === 0 && shadows === 0 && vibrance === 0) {
+    const gains = [rGain, gGain, bGain];
+    const [r, g, b] = lut.map((channel, c) =>
+      Uint8Array.from({ length: 256 }, (_, v) =>
+        channel[index(gains[c] === 1 ? v : v * gains[c])],
+      ),
     );
     return (data, start, end) => {
       for (let i = start; i < end; i += 4) {
@@ -66,24 +111,77 @@ export function transform(settings, lut) {
       }
     };
   }
+
   const [red, green, blue] = lut;
+  // Exact fast saturation path when no white-balance, tone recovery or vibrance is active.
+  if (temp === 0 && tint === 0 && highlights === 0 && shadows === 0 && vibrance === 0) {
+    return (data, start, end) => {
+      for (let i = start; i < end; i += 4) {
+        const r = data[i],
+          g = data[i + 1],
+          b = data[i + 2];
+        const gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        data[i] = red[index(gray + (r - gray) * sat)];
+        data[i + 1] = green[index(gray + (g - gray) * sat)];
+        data[i + 2] = blue[index(gray + (b - gray) * sat)];
+      }
+    };
+  }
+
+  const shadowScale = shadows * 0.55;
+  const highlightScale = highlights * 0.55;
+  const vibAmount = vibrance / 100;
+
   return (data, start, end) => {
     for (let i = start; i < end; i += 4) {
-      const r = data[i],
-        g = data[i + 1],
-        b = data[i + 2];
-      const gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      data[i] = red[index(gray + (r - gray) * sat)];
-      data[i + 1] = green[index(gray + (g - gray) * sat)];
-      data[i + 2] = blue[index(gray + (b - gray) * sat)];
+      let r = data[i] * rGain;
+      let g = data[i + 1] * gGain;
+      let b = data[i + 2] * bGain;
+      let gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      if (shadowScale !== 0 || highlightScale !== 0) {
+        const luma = Math.max(0, Math.min(1, gray / 255));
+        const delta =
+          shadowScale * (1 - luma) * (1 - luma) + highlightScale * luma * luma;
+        r += delta;
+        g += delta;
+        b += delta;
+        gray += delta;
+      }
+      let satFactor = sat;
+      if (vibAmount !== 0) {
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const currentSat = maxC > 1 ? (maxC - minC) / maxC : 0;
+        // Gently protect portrait skin hues (R > G > B) from over-saturation.
+        const skinWeight = r > g && g > b ? 0.55 : 1;
+        satFactor *= 1 + vibAmount * (1 - currentSat) * skinWeight;
+      }
+      data[i] = red[index(gray + (r - gray) * satFactor)];
+      data[i + 1] = green[index(gray + (g - gray) * satFactor)];
+      data[i + 2] = blue[index(gray + (b - gray) * satFactor)];
     }
   };
 }
 
 // Each masked scanline contributes a single horizontal span inside the ellipse.
-export function processRows(data, apply, width, height, mask, offset = 0) {
-  if (!mask) {
+export function processRows(
+  data,
+  apply,
+  width,
+  height,
+  mask,
+  offset = 0,
+  minX = 0,
+) {
+  if (!mask && minX <= 0) {
     apply(data, 0, data.length);
+    return data;
+  }
+  if (!mask) {
+    const startCol = Math.min(width, Math.max(0, minX));
+    for (let i = 0; i < data.length; i += width * 4) {
+      if (startCol < width) apply(data, i + startCol * 4, i + width * 4);
+    }
     return data;
   }
   const rx = (mask.w * width) / 2,
@@ -94,7 +192,7 @@ export function processRows(data, apply, width, height, mask, offset = 0) {
     const dy = (offset + row + 0.5 - cy) / ry;
     if (Math.abs(dy) > 1) continue;
     const dx = rx * Math.sqrt(1 - dy * dy);
-    const x0 = Math.max(0, Math.ceil(cx - dx - 0.5));
+    const x0 = Math.max(minX, Math.ceil(cx - dx - 0.5));
     const x1 = Math.min(width, Math.floor(cx + dx - 0.5) + 1);
     if (x0 < x1) apply(data, i + x0 * 4, i + x1 * 4);
   }
@@ -103,6 +201,184 @@ export function processRows(data, apply, width, height, mask, offset = 0) {
 
 export function adjust(data, settings, lut) {
   return processRows(data, transform(settings, lut));
+}
+
+// Compute a compact RGB and luminance histogram from RGBA bytes, skipping transparent pixels.
+export function computeHistogram(data, bins = 64, stridePixels = 1) {
+  const r = new Uint32Array(bins);
+  const g = new Uint32Array(bins);
+  const b = new Uint32Array(bins);
+  const luma = new Uint32Array(bins);
+  const scale = bins / 256;
+  const step = Math.max(1, stridePixels) * 4;
+  let max = 0;
+  for (let i = 0; i < data.length; i += step) {
+    if (data[i + 3] === 0) continue;
+    const rb = Math.min(bins - 1, (data[i] * scale) | 0);
+    const gb = Math.min(bins - 1, (data[i + 1] * scale) | 0);
+    const bb = Math.min(bins - 1, (data[i + 2] * scale) | 0);
+    const lb = Math.min(
+      bins - 1,
+      ((0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) *
+        scale) |
+        0,
+    );
+    const rv = ++r[rb];
+    const gv = ++g[gb];
+    const bv = ++b[bb];
+    const lv = ++luma[lb];
+    if (rv > max) max = rv;
+    if (gv > max) max = gv;
+    if (bv > max) max = bv;
+    if (lv > max) max = lv;
+  }
+  return { r, g, b, luma, max, bins };
+}
+
+// Separable box blur helper on an RGBA buffer for fast bokeh background blur and unsharp masking.
+function boxBlurRgba(src, width, height, radius) {
+  const r = Math.max(1, Math.min(18, Math.round(radius)));
+  const tmp = new Uint8ClampedArray(src.length);
+  const dst = new Uint8ClampedArray(src.length);
+  const windowSize = r * 2 + 1;
+
+  // Horizontal pass
+  for (let y = 0; y < height; y++) {
+    const row = y * width * 4;
+    let sr = 0,
+      sg = 0,
+      sb = 0;
+    for (let k = -r; k <= r; k++) {
+      const cx = Math.max(0, Math.min(width - 1, k));
+      const p = row + cx * 4;
+      sr += src[p];
+      sg += src[p + 1];
+      sb += src[p + 2];
+    }
+    for (let x = 0; x < width; x++) {
+      const o = row + x * 4;
+      tmp[o] = Math.round(sr / windowSize);
+      tmp[o + 1] = Math.round(sg / windowSize);
+      tmp[o + 2] = Math.round(sb / windowSize);
+      tmp[o + 3] = src[o + 3];
+      const rem = row + Math.max(0, x - r) * 4;
+      const add = row + Math.min(width - 1, x + r + 1) * 4;
+      sr += src[add] - src[rem];
+      sg += src[add + 1] - src[rem + 1];
+      sb += src[add + 2] - src[rem + 2];
+    }
+  }
+
+  // Vertical pass
+  for (let x = 0; x < width; x++) {
+    let sr = 0,
+      sg = 0,
+      sb = 0;
+    for (let k = -r; k <= r; k++) {
+      const cy = Math.max(0, Math.min(height - 1, k));
+      const p = (cy * width + x) * 4;
+      sr += tmp[p];
+      sg += tmp[p + 1];
+      sb += tmp[p + 2];
+    }
+    for (let y = 0; y < height; y++) {
+      const o = (y * width + x) * 4;
+      dst[o] = Math.round(sr / windowSize);
+      dst[o + 1] = Math.round(sg / windowSize);
+      dst[o + 2] = Math.round(sb / windowSize);
+      dst[o + 3] = tmp[o + 3];
+      const rem = (Math.max(0, y - r) * width + x) * 4;
+      const add = (Math.min(height - 1, y + r + 1) * width + x) * 4;
+      sr += tmp[add] - tmp[rem];
+      sg += tmp[add + 1] - tmp[rem + 1];
+      sb += tmp[add + 2] - tmp[rem + 2];
+    }
+  }
+  return dst;
+}
+
+// Apply edge-preserving skin smoothing, unsharp-mask sharpening and feathered bokeh background blur.
+export function applySpatialBuffer(
+  data,
+  width,
+  height,
+  settings,
+  mask = null,
+  minX = 0,
+) {
+  const skinAmt = Math.max(0, Math.min(100, settings.skinSmooth || 0)) / 100;
+  const sharpAmt = Math.max(0, Math.min(100, settings.sharpen || 0)) / 100;
+  const bgAmt = Math.max(0, Math.min(100, settings.bgBlur || 0)) / 100;
+  if (!skinAmt && !sharpAmt && !bgAmt) return data;
+
+  const scaleRadius = Math.max(1, Math.round(Math.max(width, height) / 420));
+  const detailBlur =
+    skinAmt || sharpAmt
+      ? boxBlurRgba(data, width, height, Math.max(1, scaleRadius * 2))
+      : null;
+  const bokehBlur = bgAmt
+    ? boxBlurRgba(data, width, height, Math.max(2, Math.round(scaleRadius * (2 + bgAmt * 6))))
+    : null;
+
+  // Subject ellipse: explicit user mask or centered portrait oval fallback when bgBlur is active.
+  const subject = mask || { x: 0.2, y: 0.12, w: 0.6, h: 0.76 };
+  const rx = Math.max(1, (subject.w * width) / 2);
+  const ry = Math.max(1, (subject.h * height) / 2);
+  const cx = subject.x * width + rx;
+  const cy = subject.y * height + ry;
+
+  const startX = Math.max(0, minX);
+  for (let y = 0; y < height; y++) {
+    const dy = (y + 0.5 - cy) / ry;
+    const dy2 = dy * dy;
+    for (let x = startX; x < width; x++) {
+      const i = (y * width + x) * 4;
+      let r = data[i];
+      let g = data[i + 1];
+      let b = data[i + 2];
+
+      const dx = (x + 0.5 - cx) / rx;
+      const dist = Math.sqrt(dx * dx + dy2);
+      const insideSubject = mask ? dist <= 1.0 : true;
+
+      if (skinAmt > 0 && insideSubject && detailBlur) {
+        // Edge-preserving bilateral weight + skin hue selectivity (protects eyes, hair and lashes).
+        const br = detailBlur[i];
+        const bg = detailBlur[i + 1];
+        const bb = detailBlur[i + 2];
+        const diff = Math.abs(r - br) + Math.abs(g - bg) + Math.abs(b - bb);
+        const isSkin = r > g && r > b && r - g >= 8 && r > 60;
+        if (isSkin && diff < 72) {
+          const edgeKeep = 1 - diff / 72;
+          const blend = skinAmt * 0.75 * edgeKeep * edgeKeep;
+          r += (br - r) * blend;
+          g += (bg - g) * blend;
+          b += (bb - b) * blend;
+        }
+      }
+
+      if (sharpAmt > 0 && insideSubject && detailBlur) {
+        const gain = sharpAmt * 0.9;
+        r += (r - detailBlur[i]) * gain;
+        g += (g - detailBlur[i + 1]) * gain;
+        b += (b - detailBlur[i + 2]) * gain;
+      }
+
+      if (bgAmt > 0 && bokehBlur && dist > 0.85) {
+        // Smooth feather transition from subject boundary (0.85..1.25) into background bokeh.
+        const feather = Math.min(1, (dist - 0.85) / 0.4);
+        const mix = feather * feather * (0.35 + bgAmt * 0.65);
+        r += (bokehBlur[i] - r) * mix;
+        g += (bokehBlur[i + 1] - g) * mix;
+        b += (bokehBlur[i + 2] - b) * mix;
+      }
+
+      data[i] = Math.max(0, Math.min(255, Math.round(r)));
+      data[i + 1] = Math.max(0, Math.min(255, Math.round(g)));
+      data[i + 2] = Math.max(0, Math.min(255, Math.round(b)));
+    }
+  }
+  return data;
 }
 
 function prepareDraw(canvas, img, settings, luts, max, opaque) {
@@ -121,22 +397,18 @@ function prepareDraw(canvas, img, settings, luts, max, opaque) {
     ctx.fillRect(0, 0, width, height);
   }
   ctx.drawImage(img, source.x * w, source.y * h, sw, sh, 0, 0, width, height);
-  if (
-    !settings.matching &&
-    !settings.look &&
-    !settings.light &&
-    !settings.contrast &&
-    !settings.sat
-  )
-    return null;
   const mask = settings.mask && projection(settings.mask, source);
-  const apply = transform(
-    settings,
-    settings.matching ? matchCurve(settings.matching) : luts[settings.look],
-  );
+  const spatial = hasSpatialEffects(settings);
+  if (!hasAdjustments(settings) && !spatial) return null;
+  const apply = hasAdjustments(settings)
+    ? transform(
+        settings,
+        settings.matching ? matchCurve(settings.matching) : luts[settings.look],
+      )
+    : null;
   // Keep pixel readbacks under 4 MiB per strip even on large exports.
   const rows = Math.max(1, Math.floor(1048576 / width));
-  return { ctx, width, height, mask, apply, rows };
+  return { ctx, width, height, mask, apply, rows, spatial };
 }
 
 export function draw(
@@ -146,14 +418,32 @@ export function draw(
   luts,
   max = Infinity,
   opaque = false,
+  split = null,
 ) {
   const plan = prepareDraw(canvas, img, settings, luts, max, opaque);
-  if (!plan) return;
-  const { ctx, width, height, mask, apply, rows } = plan;
-  for (let y = 0; y < height; y += rows) {
-    const pixels = ctx.getImageData(0, y, width, Math.min(rows, height - y));
-    processRows(pixels.data, apply, width, height, mask, y);
-    ctx.putImageData(pixels, 0, y);
+  const splitX =
+    typeof split === "number" && split > 0 && split < 1
+      ? Math.round(canvas.width * split)
+      : 0;
+  if (plan) {
+    const { ctx, width, height, mask, apply, rows, spatial } = plan;
+    if (apply) {
+      for (let y = 0; y < height; y += rows) {
+        const pixels = ctx.getImageData(0, y, width, Math.min(rows, height - y));
+        processRows(pixels.data, apply, width, height, mask, y, splitX);
+        ctx.putImageData(pixels, 0, y);
+      }
+    }
+    if (spatial) {
+      const frame = ctx.getImageData(0, 0, width, height);
+      applySpatialBuffer(frame.data, width, height, settings, mask, splitX);
+      ctx.putImageData(frame, 0, 0);
+    }
+  }
+  if (splitX > 0) {
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.fillStyle = "#c1ff76";
+    ctx.fillRect(splitX - 1, 0, 2, canvas.height);
   }
 }
 
@@ -175,18 +465,30 @@ export async function drawAsync(
   if (shouldCancel()) return false;
   const plan = prepareDraw(canvas, img, settings, luts, max, opaque);
   if (!plan) return true;
-  const { ctx, width, height, mask, apply, rows } = plan;
+  const { ctx, width, height, mask, apply, rows, spatial } = plan;
   let sliceStart = now();
-  for (let y = 0; y < height; y += rows) {
+  if (apply) {
+    for (let y = 0; y < height; y += rows) {
+      if (shouldCancel()) return false;
+      if (y > 0 && shouldYield(sliceStart)) {
+        await yieldNow();
+        if (shouldCancel()) return false;
+        sliceStart = now();
+      }
+      const pixels = ctx.getImageData(0, y, width, Math.min(rows, height - y));
+      processRows(pixels.data, apply, width, height, mask, y);
+      ctx.putImageData(pixels, 0, y);
+    }
+  }
+  if (spatial) {
     if (shouldCancel()) return false;
-    if (y > 0 && shouldYield(sliceStart)) {
+    if (shouldYield(sliceStart)) {
       await yieldNow();
       if (shouldCancel()) return false;
-      sliceStart = now();
     }
-    const pixels = ctx.getImageData(0, y, width, Math.min(rows, height - y));
-    processRows(pixels.data, apply, width, height, mask, y);
-    ctx.putImageData(pixels, 0, y);
+    const frame = ctx.getImageData(0, 0, width, height);
+    applySpatialBuffer(frame.data, width, height, settings, mask, 0);
+    ctx.putImageData(frame, 0, 0);
   }
   return true;
 }

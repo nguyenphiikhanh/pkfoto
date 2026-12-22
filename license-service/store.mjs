@@ -5,6 +5,7 @@ import {
   randomUUID,
   verify,
 } from "node:crypto";
+import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 const DAY = 86_400_000;
@@ -56,6 +57,9 @@ export function openStore(file, secret, now = Date.now) {
     throw Error("Set PK_LICENSE_SECRET to 32 random bytes encoded as hex");
   if (!file) throw Error("Set PK_LICENSE_DB to a private database path");
   const db = new DatabaseSync(file);
+  if (file !== ":memory:") {
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+  }
   db.exec(`
     PRAGMA busy_timeout=5000;
     CREATE TABLE IF NOT EXISTS licenses (
@@ -119,6 +123,40 @@ export function openStore(file, secret, now = Date.now) {
   function revoke(id) {
     if (!db.prepare("UPDATE licenses SET revoked=1 WHERE id=?").run(id).changes)
       throw Error("Unknown license");
+  }
+
+  function status(id) {
+    const row = db
+      .prepare(
+        "SELECT id, duration, activated, expires, device, revoked FROM licenses WHERE id=?",
+      )
+      .get(id);
+    if (!row) throw Error("Unknown license");
+    const time = now();
+    const revoked = Boolean(row.revoked);
+    const bound = Boolean(row.device);
+    const active = !revoked && bound && row.expires > time;
+    return {
+      id: row.id,
+      durationDays: Math.round(row.duration / DAY),
+      activated: row.activated,
+      expires: row.expires,
+      bound,
+      revoked,
+      active,
+    };
+  }
+
+  function backup(destPath) {
+    if (!destPath || typeof destPath !== "string" || destPath.includes("\0"))
+      throw Error("Invalid backup path");
+    if (existsSync(destPath))
+      throw Error("Backup destination already exists");
+    db.prepare("VACUUM INTO ?").run(destPath);
+  }
+
+  function healthy() {
+    return db.prepare("SELECT 1 AS ok").get()?.ok === 1;
   }
 
   function challenge({ key, id, device }) {
@@ -187,5 +225,15 @@ export function openStore(file, secret, now = Date.now) {
     });
   }
 
-  return { issue, renew, revoke, challenge, finish, close: () => db.close() };
+  return {
+    issue,
+    renew,
+    revoke,
+    status,
+    backup,
+    healthy,
+    challenge,
+    finish,
+    close: () => db.close(),
+  };
 }

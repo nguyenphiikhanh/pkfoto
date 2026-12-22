@@ -13,6 +13,13 @@ export function createLicenseServer(store) {
         });
         res.end(JSON.stringify(body));
       }
+      if (req.method === "GET" && req.url === "/healthz") {
+        try {
+          return send(store.healthy() ? 200 : 503, { ok: store.healthy() });
+        } catch {
+          return send(503, { ok: false });
+        }
+      }
       if (
         req.method !== "POST" ||
         !["/v1/challenge", "/v1/finish"].includes(req.url)

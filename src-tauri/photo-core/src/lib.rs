@@ -1,8 +1,12 @@
+pub mod ai_pipeline;
 pub mod ai_runtime;
+pub mod camera;
 pub mod cleanup;
 pub mod hardware;
 pub mod metadata;
 pub mod names;
+pub mod packs;
+pub mod portrait;
 use image::{
     DynamicImage, ImageDecoder, ImageFormat, ImageReader,
     codecs::tiff::TiffDecoder,
@@ -280,5 +284,51 @@ mod tests {
         let tif_file = publish_with_metadata(&dir, "Meta", &png, Some("tif"), Some(&source_meta)).unwrap();
         let extracted_tif = metadata::extract_metadata_from_path(&tif_file);
         assert!(extracted_tif.icc.is_some());
+    }
+    #[test]
+    fn vietnamese_collisions_and_tiff_icc_preview_work_cleanly() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = subfolder(temp.path()).unwrap();
+        let jpg = [0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 8, 0, 2, 0, 2, 1, 1, 0x11, 0, 0xFF, 0xDA, 0x00, 0x08, 1, 1, 0, 0, 63, 0, 0, 0xFF, 0xD9];
+        let stem = "Ảnh cưới Đà Lạt — áo dài";
+        for n in 1..=25 {
+            let path = publish_with_metadata(&dir, stem, &jpg, Some("jpg"), None).unwrap();
+            let expected = if n == 1 {
+                format!("{stem}.jpg")
+            } else {
+                format!("{stem} ({n}).jpg")
+            };
+            assert_eq!(path.file_name().unwrap().to_str().unwrap(), expected);
+        }
+        // Exactly 25 files, zero leftover temp files.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 25);
+
+        // Wide-gamut Adobe RGB TIFF converts to sRGB PNG with embedded sRGB ICC on preview().
+        let adobe = moxcms::ColorProfile::new_adobe_rgb().encode().unwrap();
+        let wide_img = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            16,
+            12,
+            image::Rgb([30, 190, 30]),
+        ));
+        let tiff = metadata::encode_tiff_with_icc(&wide_img, Some(&adobe)).unwrap();
+        let preview_png = preview(tiff).unwrap();
+        let meta = metadata::extract_source_metadata(&preview_png);
+        assert!(meta.icc.is_some());
+        let decoded = decode(&preview_png, ImageFormat::Png).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (16, 12));
+        assert_ne!(decoded.to_rgb8().get_pixel(0, 0).0, [30, 190, 30]);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn read_only_output_dir_fails_cleanly_without_leaving_temp_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = subfolder(temp.path()).unwrap();
+        let png = encode(&DynamicImage::new_rgba8(4, 4), ImageFormat::Png).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = publish_with_metadata(&dir, "ReadOnly", &png, Some("png"), None);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     }
 }
