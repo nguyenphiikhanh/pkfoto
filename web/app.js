@@ -116,10 +116,20 @@ function options() {
     ),
   );
 }
+function setTetherLabel() {
+  const label = $("tether").querySelector("span") || $("tether");
+  label.textContent = tetherTimer ? lang.tetherStop : lang.tether;
+  const barCam = $("barCamera");
+  if (barCam) {
+    if (tetherTimer) barCam.setAttribute("data-camera-state", "connected");
+    else barCam.removeAttribute("data-camera-state");
+  }
+}
 function language(code) {
   lang = locales[code] || locales.en;
   document.documentElement.lang = code;
   $("dialogLanguage").value = $("language").value = code;
+  if ($("splashLanguage")) $("splashLanguage").value = code;
   document
     .querySelectorAll("[data-t]")
     .forEach((el) => (el.textContent = lang[el.dataset.t]));
@@ -128,7 +138,7 @@ function language(code) {
     .forEach((el) => (el.placeholder = lang[el.dataset.placeholder]));
   options();
   showQueue();
-  $("tether").textContent = tetherTimer ? lang.tetherStop : lang.tether;
+  setTetherLabel();
   tool(mode);
   guard?.refresh();
   renderPack(lastPack);
@@ -136,6 +146,10 @@ function language(code) {
 }
 $("language").onchange = $("dialogLanguage").onchange = (e) =>
   language((localStorage.language = e.target.value));
+if ($("splashLanguage")) {
+  $("splashLanguage").onchange = (e) =>
+    language((localStorage.language = e.target.value));
+}
 
 function drawHistogram() {
   const ctx = histCanvas.getContext("2d");
@@ -178,9 +192,10 @@ function render() {
     button.disabled = !preview;
   for (const key of sliders) $(key + "Value").value = $(key).value = s[key] || 0;
   for (const el of document.querySelectorAll(
-    "aside input,aside select,aside button,#tools button",
+    "aside .operator-body input,aside .operator-body select,aside .operator-body button,#tools button",
   ))
     el.disabled = !current;
+  if ($("photoCount")) $("photoCount").textContent = String(photos.length);
   $("importPresets").disabled = false;
   $("exportPresets").disabled = !presets.length;
   $("face").disabled = !preview || exporting;
@@ -196,7 +211,7 @@ function render() {
   $("autoFace").disabled = !preview;
   $("zoom").disabled = !preview;
   $("tether").setAttribute("aria-pressed", String(!!tetherTimer));
-  $("tether").textContent = tetherTimer ? lang.tetherStop : lang.tether;
+  setTetherLabel();
   $("undo").disabled = !current?.undo.length;
   $("redo").disabled = !current?.redo.length;
   $("unmask").hidden = !s.mask;
@@ -245,26 +260,95 @@ function update(changes, merge = false) {
   render();
   persist();
 }
-for (const key of sliders) {
-  const input = document.createElement("input"),
-    label = document.createElement("label"),
-    output = document.createElement("output"),
-    name = document.createElement("span");
-  name.dataset.t = key;
-  input.type = "range";
-  input.min = positiveSliders.has(key) ? 0 : -100;
-  input.max = 100;
-  input.id = key;
-  label.htmlFor = key;
-  output.id = key + "Value";
-  label.append(name, output);
-  $("sliders").append(label, input);
-  input.oninput = () => {
-    update({ [key]: +input.value }, slider === key);
-    slider = key;
-  };
-  input.onchange = input.onblur = () => {
-    slider = null;
+const sliderGroups = [
+  {
+    id: "group-color",
+    titleKey: "sectionTone",
+    keys: [
+      "light",
+      "contrast",
+      "highlights",
+      "shadows",
+      "temp",
+      "tint",
+      "sat",
+      "vibrance",
+    ],
+  },
+  {
+    id: "group-portrait",
+    titleKey: "sectionPortrait",
+    keys: ["skinSmooth", "sharpen"],
+  },
+  {
+    id: "group-background",
+    titleKey: "sectionBackground",
+    keys: ["bgBlur"],
+  },
+];
+for (const group of sliderGroups) {
+  const wrap = document.createElement("div");
+  wrap.className = "slider-group";
+  wrap.id = group.id;
+  const heading = document.createElement("h4");
+  heading.className = "studio-section-title";
+  heading.dataset.t = group.titleKey;
+  wrap.append(heading);
+  for (const key of group.keys) {
+    const input = document.createElement("input"),
+      label = document.createElement("label"),
+      output = document.createElement("output"),
+      name = document.createElement("span");
+    name.dataset.t = key;
+    input.type = "range";
+    input.min = positiveSliders.has(key) ? 0 : -100;
+    input.max = 100;
+    input.id = key;
+    label.htmlFor = key;
+    output.id = key + "Value";
+    label.append(name, output);
+    wrap.append(label, input);
+    input.oninput = () => {
+      update({ [key]: +input.value }, slider === key);
+      slider = key;
+    };
+    input.onchange = input.onblur = () => {
+      slider = null;
+    };
+  }
+  $("sliders").append(wrap);
+}
+
+// Bind LK Magic-style vertical orange icon rail on the right edge
+let highlightTimer;
+const menuTargets = {
+  color: "sec-color",
+  portrait: "group-portrait",
+  background: "group-background",
+  presets: "sec-presets",
+  export: "sec-export",
+};
+for (const item of document.querySelectorAll(".operator-bar .bar-item")) {
+  item.onclick = () => {
+    const kind = item.dataset.menu;
+    if (kind === "camera") {
+      $("tether").click();
+      return;
+    }
+    for (const btn of document.querySelectorAll(".operator-bar .bar-item")) {
+      const isCurrent = btn === item;
+      btn.classList.toggle("active", isCurrent);
+      btn.setAttribute("aria-selected", String(isCurrent));
+    }
+    const target = $(menuTargets[kind]);
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    document
+      .querySelectorAll(".is-highlighted")
+      .forEach((el) => el.classList.remove("is-highlighted"));
+    target.classList.add("is-highlighted");
+    clearTimeout(highlightTimer);
+    highlightTimer = setTimeout(() => target.classList.remove("is-highlighted"), 900);
   };
 }
 function tool(value) {
@@ -793,16 +877,45 @@ $("addRef").onclick = () =>
       message(lang.libraryError);
     }
   });
-let lastPack, packTimer;
+let lastPack, packTimer, splashHideTimer, lastStartupState;
+function renderStartup(state) {
+  if (!state) return;
+  lastStartupState = state;
+  const splash = $("startupSplash");
+  if (!splash) return;
+  const pct = Math.max(0, Math.min(100, Math.round(state.percent || 0)));
+  const phaseText =
+    state.customStatus || lang?.[state.phaseKey] || lang?.startupStarting || "";
+  $("startupStatus").textContent = phaseText;
+  $("startupPercent").textContent = pct + "%";
+  $("startupFill").style.width = pct + "%";
+  $("startupTrack").setAttribute("aria-valuenow", String(pct));
+  clearTimeout(splashHideTimer);
+  if (state.visible) {
+    splash.hidden = false;
+    splash.classList.remove("is-ready");
+  } else if (state.done) {
+    splash.classList.add("is-ready");
+    splashHideTimer = setTimeout(() => {
+      if (!lastStartupState?.visible) splash.hidden = true;
+    }, 380);
+  } else {
+    splash.hidden = true;
+    splash.classList.remove("is-ready");
+  }
+}
 function renderPack(p) {
   if (!p) return;
   const labels = lang.packLabels;
   const active = ["loading","resuming","cached"].includes(p.stage);
   const percent = p.total ? Math.floor(p.done * 100 / p.total) : 0;
   const speed = p.speed > 0 ? " · " + (p.speed / 1048576).toFixed(1) + " MiB/s" : "";
+  const text = active
+    ? labels[p.stage] + " · " + labels[p.kind] + " " + percent + "%" + speed
+    : labels[p.stage];
   for (const el of [$("packDialog"), $("packHeader")]) {
     el.hidden = el.id === "packDialog" ? p.kind !== "json" : p.kind === "json";
-    el.textContent = active ? labels[p.stage]+" · "+labels[p.kind]+" "+percent+"%"+speed : labels[p.stage];
+    el.textContent = text;
     if (active) {
       const bar=document.createElement("progress");
       bar.max=p.total;
@@ -811,8 +924,15 @@ function renderPack(p) {
       el.append(bar);
     }
   }
+  if (p.kind === "json" && lastStartupState?.visible) {
+    const mapped = active ? 76 + Math.round(percent * 0.22) : lastStartupState.percent;
+    renderStartup({ ...lastStartupState, percent: mapped, customStatus: text });
+  }
 }
 language(localStorage.language || "en");
+if ($("startupDetails")) {
+  $("startupDetails").onclick = () => guard?.showDetails();
+}
 if (window.__TAURI__.event?.listen) {
   await window.__TAURI__.event.listen("pack-progress", ({payload}) => {
     clearTimeout(packTimer);
@@ -823,6 +943,11 @@ if (window.__TAURI__.event?.listen) {
     },6000);
   }).catch(console.error);
 }
-guard = access({ language: () => lang, initialize, busy: () => busy });
+guard = access({
+  language: () => lang,
+  initialize,
+  busy: () => busy,
+  onStartup: renderStartup,
+});
 
 bindHardware(invoke, () => lang, guard.failure);

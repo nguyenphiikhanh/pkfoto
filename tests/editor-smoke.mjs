@@ -7,19 +7,23 @@ import { pack } from "../scripts/pack.mjs";
 import assert from "node:assert/strict";
 const server = createServer((req, res) => {
   const name = req.url === "/" ? "index.html" : req.url.slice(1);
-  if (!/^\w+\.(?:js|mjs|css|html)$/.test(name)) {
+  if (!/^[\w/-]+\.(?:js|mjs|css|html|png|jpg|svg|woff2)$/.test(name) || name.includes("..")) {
     res.writeHead(404);
     res.end();
     return;
   }
-  res.setHeader(
-    "Content-Type",
-    name.endsWith("css")
-      ? "text/css"
-      : name.endsWith("html")
-        ? "text/html"
-        : "text/javascript",
-  );
+  const types = {
+    css: "text/css",
+    html: "text/html",
+    js: "text/javascript",
+    mjs: "text/javascript",
+    png: "image/png",
+    jpg: "image/jpeg",
+    svg: "image/svg+xml",
+    woff2: "font/woff2",
+  };
+  const ext = name.slice(name.lastIndexOf(".") + 1);
+  res.setHeader("Content-Type", types[ext] || "application/octet-stream");
   res.end(readFileSync("web/" + name));
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));

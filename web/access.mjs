@@ -25,7 +25,7 @@ export function resumeDecision({
   return "ignore";
 }
 
-export function access({ language, initialize, busy }) {
+export function access({ language, initialize, busy, onStartup = () => {} }) {
   const $ = (id) => document.getElementById(id);
   const dialog = document.getElementById("notice").closest("dialog"),
     main = document.querySelector("main");
@@ -40,11 +40,24 @@ export function access({ language, initialize, busy }) {
     timer,
     deadline,
     notice,
-    action;
+    action,
+    startupPhase = "startupStarting",
+    startupPercent = 0,
+    splashActive = true,
+    detailsForced = false;
 
+  function emitStartup() {
+    onStartup({
+      visible: splashActive && !detailsForced,
+      phaseKey: startupPhase,
+      percent: startupPercent,
+      done: initialized && !needsInit && !dialog.open,
+    });
+  }
   function refresh() {
     $("notice").textContent = language()[notice] || "";
     $("action").textContent = language()[action] || "";
+    emitStartup();
   }
   function gate(message, next) {
     clearTimeout(timer);
@@ -57,9 +70,15 @@ export function access({ language, initialize, busy }) {
     const needsKey = errors.has(message);
     $("activation").hidden = !needsKey;
     $("action").hidden = !action;
+    const useSplash = message === "wait" && !initialized && !detailsForced;
+    splashActive = useSplash;
     refresh();
-    if (!dialog.open) dialog.showModal();
-    if (needsKey) $("key").focus();
+    if (useSplash) {
+      if (dialog.open) dialog.close();
+    } else {
+      if (!dialog.open) dialog.showModal();
+      if (needsKey) $("key").focus();
+    }
   }
   function failure(error) {
     if (!errors.has(error)) return false;
@@ -72,14 +91,28 @@ export function access({ language, initialize, busy }) {
     clearTimeout(timer);
     try {
       const silent = renew && initialized && !needsInit;
-      if (!silent) gate("wait");
+      if (!silent) {
+        startupPhase = "startupCheckingUpdate";
+        startupPercent = Math.max(startupPercent, 18);
+        gate("wait");
+      }
       if (await invoke("check_version", { install }))
         return gate("update", "install");
+      if (!silent) {
+        startupPhase = "startupVerifyingLicense";
+        startupPercent = Math.max(startupPercent, 48);
+        emitStartup();
+      }
       const ttl = await invoke("authorize", { key });
       if (!Number.isFinite(ttl) || ttl <= 0) return gate("expired", "retry");
       const start = performance.now();
       clearTimeout(deadline);
       if (needsInit || !initialized) {
+        if (!silent) {
+          startupPhase = "startupLoadingPacks";
+          startupPercent = Math.max(startupPercent, 76);
+          emitStartup();
+        }
         const result = await invoke("initialize");
         if (!result) return gate("update", "install");
         initialize(JSON.parse(result));
@@ -93,8 +126,13 @@ export function access({ language, initialize, busy }) {
       lastChecked = now;
       lastWall = Date.now();
       deadline = setTimeout(() => gate("expired", "retry"), remaining);
+      startupPhase = "startupReady";
+      startupPercent = 100;
+      splashActive = false;
+      detailsForced = false;
       dialog.close();
       main.inert = busy();
+      emitStartup();
       if (remaining > 30000)
         timer = setTimeout(() => check({ renew: true }), remaining - 15000);
     } catch (error) {
@@ -105,7 +143,7 @@ export function access({ language, initialize, busy }) {
   }
   function onResume() {
     const decision = resumeDecision({
-      dialogOpen: dialog.open,
+      dialogOpen: dialog.open || splashActive,
       initialized: initialized && !needsInit,
       nowMs: performance.now(),
       leaseEndMs: leaseEnd,
@@ -119,6 +157,12 @@ export function access({ language, initialize, busy }) {
     } else if (decision === "full") {
       check({ renew: false });
     }
+  }
+  function showDetails() {
+    detailsForced = true;
+    splashActive = false;
+    emitStartup();
+    if (!dialog.open) dialog.showModal();
   }
   dialog.oncancel = (e) => e.preventDefault();
   $("action").onclick = () => check({ install: action === "install" });
@@ -155,5 +199,5 @@ export function access({ language, initialize, busy }) {
     }
   }, 15_000);
   check();
-  return { refresh, failure };
+  return { refresh, failure, showDetails };
 }
