@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>PK-Foto</title>
+  <link rel="stylesheet" href="style.css" />
+  <header>
+    <b>PK-Foto</b><span id="status" role="status"></span
+    ><select id="language" aria-label="Language">
+      <option value="en">English</option>
+      <option value="vi">Tiếng Việt</option>
+    </select>
+  </header>
+  <main inert>
+    <nav>
+      <button data-t="add" class="primary" id="add"></button
+      ><input
+        id="files"
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        multiple
+        hidden
+      />
+      <div id="list"></div>
+      <button data-t="clear" id="clear"></button>
+    </nav>
+    <section>
+      <canvas hidden></canvas
+      ><button id="empty">
+        <strong>＋</strong><span data-t="open"></span
+        ><small>JPEG · PNG · WebP</small>
+      </button>
+    </section>
+    <aside>
+      <h3 data-t="edit"></h3>
+      <select id="look">
+        <option data-t="natural"></option>
+        <option data-t="warm"></option>
+        <option data-t="cool"></option>
+        <option data-t="rose"></option>
+      </select>
+      <div id="sliders"></div>
+      <button data-t="reset" id="reset"></button>
+      <h3 data-t="presets"></h3>
+      <select id="presets"></select>
+      <div class="row">
+        <button id="save" data-t="save"></button
+        ><button id="remove" data-t="remove"></button>
+      </div>
+      <button data-t="apply" id="apply"></button>
+      <button class="primary" id="export" data-t="export"></button>
+    </aside>
+  </main>
+  <dialog>
+    <b>PK-Foto</b>
+    <p id="notice"></p>
+    <button id="action" class="primary" hidden></button>
+  </dialog>
+  <script type="module" src="app.js"></script>
+</html>

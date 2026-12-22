@@ -1,0 +1,151 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #191b20;
+  color: #eee;
+  font: 14px system-ui;
+  color-scheme: dark;
+  --accent: #c1ff76;
+}
+header,
+main,
+.row,
+label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+header {
+  height: 62px;
+  padding: 0 22px;
+  border-bottom: 1px solid #35383d;
+}
+b {
+  font-size: 22px;
+  letter-spacing: -1px;
+}
+#status {
+  margin-left: auto;
+  color: var(--accent);
+}
+main {
+  height: calc(100vh - 62px);
+  gap: 0;
+  align-items: stretch;
+}
+nav,
+aside {
+  width: 220px;
+  display: flex;
+  flex-direction: column;
+  padding: 18px;
+  gap: 12px;
+  overflow: auto;
+}
+aside {
+  width: 270px;
+}
+section {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  place-items: center;
+  background: #101114;
+  padding: 20px;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+canvas {
+  max-width: 100%;
+  max-height: 100%;
+}
+button,
+select {
+  background: #2a2d33;
+  color: inherit;
+  border: 1px solid #393c41;
+  border-radius: 8px;
+  padding: 10px;
+  font: inherit;
+  cursor: pointer;
+  min-width: 0;
+}
+button:hover,
+select:hover {
+  border-color: var(--accent);
+}
+button:disabled {
+  opacity: 0.45;
+}
+header select {
+  padding: 6px;
+}
+.primary {
+  background: var(--accent);
+  color: #121515;
+  font-weight: 650;
+}
+#list {
+  overflow: auto;
+  flex: 1;
+}
+#list button {
+  width: 100%;
+  text-align: left;
+  margin-bottom: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#list .active {
+  color: var(--accent);
+  border-color: currentColor;
+}
+#empty {
+  background: transparent;
+  border: 1px dashed #52565b;
+  padding: 48px;
+}
+strong,
+small {
+  display: block;
+  color: var(--accent);
+  font-size: 34px;
+  margin: 8px;
+}
+small {
+  font-size: 12px;
+  color: #999;
+}
+h3 {
+  margin: 4px 0;
+}
+label {
+  justify-content: space-between;
+  margin: 10px 0 4px;
+}
+output {
+  color: var(--accent);
+}
+input {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.row button {
+  flex: 1;
+}
+#export {
+  margin-top: auto;
+}
+dialog {
+  background: #191b20;
+  color: white;
+  border: 1px solid #43474e;
+  border-radius: 16px;
+  padding: 30px;
+  max-width: 430px;
+}
+dialog::backdrop {
+  background: #101114ef;
+}

@@ -1,0 +1,14 @@
+{
+  "name": "pk-foto",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "npm run pack && tauri dev",
+    "test": "node tests/edit.test.mjs",
+    "build": "node scripts/build.mjs",
+    "pack": "node scripts/pack.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}
