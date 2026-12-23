@@ -177,8 +177,10 @@ pub fn run() {
         let result = tauri::async_runtime::block_on(async {
             #[cfg(windows)]
             if download::enabled() {
+                let app_data = download::cache_root(app_data);
                 download::colors(&app_data).await?;
                 download::runtime(&app_data).await?;
+                download::prepare_models(&app_data).await?;
                 return Ok::<(), String>(());
             }
             colors(app_data).await.map(|_| ())
@@ -186,6 +188,41 @@ pub fn run() {
         std::process::exit(if result.is_ok() { 0 } else { 1 });
     }
     let builder = tauri::Builder::default();
+    #[cfg(all(debug_assertions, windows))]
+    let builder = if std::env::var_os("PK_MODEL_UI_TEST").is_some()
+        && !download::cache_root(PathBuf::new()).as_os_str().is_empty()
+    {
+        builder
+            .setup(|app| {
+                use tauri::Listener;
+                let handle = app.handle().clone();
+                app.listen("qa-model", move |e| {
+                    let msg = serde_json::from_str::<String>(e.payload()).unwrap_or_default();
+                    eprintln!("Model QA {msg}");
+                    if msg.starts_with("PASS ") || msg.starts_with("FAIL ") {
+                        handle.exit(if msg.starts_with("PASS ") { 0 } else { 1 });
+                    }
+                });
+                Ok(())
+            })
+            .on_page_load(|window, payload| {
+                if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                    if std::env::var_os("PK_RETOUCH_BENCH").is_some() {
+                        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("../artifacts/ai/sample.jpg");
+                        let sample = std::fs::read(path).expect("sample.jpg");
+                        let script = include_str!("../../tests/retouch-webview.js");
+                        window.eval(format!("{script}({sample:?})")).unwrap();
+                    } else {
+                        window
+                            .eval(include_str!("../../tests/models-webview.js"))
+                            .unwrap();
+                    }
+                }
+            })
+    } else {
+        builder
+    };
     #[cfg(not(debug_assertions))]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
@@ -199,6 +236,7 @@ pub fn run() {
             hardware::hardware_snapshot,
             ai::ai_runtime_status,
             ai::ai_detect_faces,
+            ai::portrait_assets,
             ai::ai_cancel_load,
             ai::ai_invalidate_gpu,
             camera::camera_connect_folder,

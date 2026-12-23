@@ -1,0 +1,8 @@
+{
+  "name":"pkfoto-models-staging",
+  "main":"models.mjs",
+  "compatibility_date":"2025-09-01",
+  "workers_dev":true,
+  "preview_urls":false,
+  "r2_buckets":[{"binding":"WEIGHTS","bucket_name":"pkfoto-models-private"}]
+}

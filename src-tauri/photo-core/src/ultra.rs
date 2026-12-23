@@ -264,3 +264,54 @@ mod tests {
         assert!(should_release(false, 120, None));
     }
 }
+
+#[test]
+#[ignore = "requires original LK Magic files and verified Windows runtime"]
+fn probe_lk_models() {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = project.join("../LK Magic-WIN/resources/conf/model");
+    let env = init(&project.join("artifacts/ai")).unwrap();
+    let probe = |data: &[u8]| {
+        Session::builder(&env)
+            .unwrap()
+            .commit_from_memory(data)
+            .map(|_| ())
+    };
+    probe(&fs::read(project.join("artifacts/ai/face.onnx")).unwrap()).unwrap();
+    let mut counts = std::collections::BTreeMap::new();
+    let mut headers = std::collections::BTreeMap::new();
+    let mut possible_flatbuffers = 0;
+    for file in fs::read_dir(dir).unwrap() {
+        let path = file.unwrap().path();
+        if !path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("model_")
+        {
+            continue;
+        }
+        let data = fs::read(&path).unwrap();
+        // Plain FlatBuffers must point to a root table inside the file.
+        if let Some(prefix) = data.get(..4) {
+            let header: [u8; 4] = prefix.try_into().unwrap();
+            *headers.entry(header).or_insert(0usize) += 1;
+            let offset = u32::from_le_bytes(header) as usize;
+            if offset >= 4 && offset <= data.len() - 4 {
+                possible_flatbuffers += 1;
+            }
+        }
+        let status = match probe(&data) {
+            Ok(()) => {
+                eprintln!("Loaded {path:?}");
+                "loaded".to_owned()
+            }
+            Err(e) => e.to_string(),
+        };
+        *counts.entry(status).or_insert(0usize) += 1;
+    }
+    eprintln!(
+        "ONNX: {counts:?}, headers: {headers:02X?}, possible plain FlatBuffers: {possible_flatbuffers}"
+    );
+    assert_eq!(counts.values().sum::<usize>(), 94);
+}

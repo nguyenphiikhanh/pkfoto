@@ -137,6 +137,24 @@ test("Spatial portrait filters smooth skin noise, sharpen edges and blur outside
   // Corner background pixel is blended toward the local mean (~130).
   assert.ok(Math.abs(blurred[0] - 130) < Math.abs(bgBuf[0] - 130));
 });
+
+test("Skin retouch smooths YCbCr skin while preserving shading, color and non-skin edges", () => {
+  const w = 32, h = 24;
+  const input = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    const base = x < 16 ? 176 : 205;
+    const noise = (x + y) % 2 ? 9 : -9;
+    input.set([base + noise, 136 + noise, 106 + noise, 255], i);
+  }
+  const out = applySpatialBuffer(input.slice(), w, h,
+    { ...defaults(), skinSmooth: 100 }, { x: 0, y: 0, w: 1, h: 1 });
+  const pixel = (x,y) => Array.from(out.slice((y*w+x)*4,(y*w+x)*4+3));
+  assert.ok(Math.abs(pixel(8,12)[0]-pixel(9,12)[0]) < 18);
+  assert.ok(Math.abs(pixel(8,12)[0]-pixel(24,12)[0]) > 15);
+  assert.ok(pixel(8,12)[0] > pixel(8,12)[1] && pixel(8,12)[1] > pixel(8,12)[2]);
+  assert.equal(out[3], 255);
+});
 test("Temperature, tint, shadows, highlights, vibrance and histogram behave predictably", () => {
   // Warm temperature boosts red and reduces blue while preserving alpha.
   const warm = adjust(

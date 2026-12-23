@@ -1,5 +1,10 @@
 export const en = {
   packLabels: {checking:"Checking resources…", json:"Color pack", zip:"AI runtime", onnx:"AI model", modelsReady:"Models ready", loading:"Downloading", resuming:"Resuming", retrying:"Retrying…", cached:"Cached", installing:"Installing AI runtime…", ready:"AI runtime ready", fallback:"Download failed · Using local resources"},
+  portraitModels: "Portrait AI models", getModels: "Download missing models",
+  modelDisk:"Model cache", clearModel:"Remove cache", confirmModel:"Confirm removal", repairModels:"Repair / download",
+  modelStates: {corrupt:"Checksum failed",face:"Face detection",landmark:"106 landmarks",cached:"Verified cache",local:"Installed",partial:"Interrupted",missing:"Missing"},
+  modelAccess: "Private downloads require the staging launcher.",
+  modelError: "Could not verify the models. Refresh and retry.",
   hardware: "Hardware",
   detecting: "Reading hardware…",
   unknown: "Unavailable",
@@ -135,6 +140,11 @@ export const en = {
 };
 export const vi = {
   packLabels: {checking:"Đang kiểm tra tài nguyên…", json:"Gói màu", zip:"Bộ chạy AI", onnx:"Model AI", modelsReady:"Model đã sẵn sàng", loading:"Đang tải", resuming:"Tải tiếp", retrying:"Đang thử lại…", cached:"Đã lưu", installing:"Đang cài bộ chạy AI…", ready:"Đã cài bộ chạy AI", fallback:"Tải lỗi · Dùng tài nguyên cục bộ"},
+  portraitModels: "Model AI chân dung", getModels: "Tải model còn thiếu",
+  modelDisk:"Bộ nhớ đệm model", clearModel:"Xóa cache", confirmModel:"Xác nhận xóa", repairModels:"Sửa / tải model",
+  modelStates: {corrupt:"Sai mã kiểm tra",face:"Phát hiện khuôn mặt",landmark:"106 điểm khuôn mặt",cached:"Đã xác minh bộ nhớ đệm",local:"Đã cài",partial:"Tải gián đoạn",missing:"Chưa tải"},
+  modelAccess: "Mở ứng dụng bằng trình khởi chạy staging để tải model riêng.",
+  modelError: "Không thể xác minh model. Hãy làm mới và thử lại.",
   hardware: "Phần cứng",
   detecting: "Đang đọc cấu hình máy…",
   unknown: "Chưa có dữ liệu",

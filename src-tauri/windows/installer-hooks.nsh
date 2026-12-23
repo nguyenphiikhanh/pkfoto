@@ -4,13 +4,13 @@
 ; add explicit Delete / RMDir entries here so in-place upgrades never leave obsolete files behind.
 !macro NSIS_HOOK_POSTINSTALL
   Push $0
-  DetailPrint "Preparing PK-Foto resources and cleaning obsolete caches..."
+  DetailPrint "Preparing color pack, AI runtime and available portrait models..."
   ClearErrors
   ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --prepare-packs' $0
   IfErrors pk_pack_retry
   StrCmp $0 0 pk_pack_done
   pk_pack_retry:
-    DetailPrint "PK-Foto will retry the resource download at startup."
+    DetailPrint "PK-Foto will retry the resource download at startup or when portrait tools are opened."
     ClearErrors
   pk_pack_done:
   Pop $0

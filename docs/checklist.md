@@ -145,3 +145,34 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 - [x] NSIS staging x64 tích hợp Download Manager. [GitHub Actions 51132182776](https://github.com/nguyenphiikhanh/pkfoto/actions/runs/51132182776) cài mới trên Windows Server 2025 với cache trống trong 6,167 giây. Bộ cài CI 5.283.225 byte. Xác minh SHA-256 gói màu 11.007 byte và runtime 16.308.420 byte, ba DLL và lần chạy lại không ghi đè cache.
 - [x] Giới hạn hai model song song. Test model-stream với Worker loopback và hai model thật đạt đỉnh 2 kết nối, một lượt mỗi model và DirectML thành công.
 - [ ] Xác minh cài mới Windows 10/11 trên bản release ký thật, giao diện tiếng Việt và tải model thật từ R2 sau khi có quyền phân phối.
+- [x] Cải thiện skinSmooth hiện có bằng chọn da YCbCr, làm mịn chroma có hướng dẫn và bù luminance để giữ sắc độ sáng tối. Không đổi giao diện. Kiểm thử nhiễu da, tương phản vùng sáng tối, thứ tự màu và alpha đạt. Bộ edit 15/15.
+- [ ] SkinSmooth vẫn là xử lý ảnh cổ điển. Chưa có Face Parsing hoặc model skin-retouch được cấp quyền thương mại. Cần đánh giá model hợp pháp và đối chiếu ảnh chân dung thật trước khi gọi là AI retouch.
+
+## Kiểm tra R2 ngày 23/12/2026
+
+- [x] [Sao lưu riêng và khôi phục](private-assets.md) 94 file LK Magic từ 13 gói trên pkfoto-models-private. SHA-256 của 94 file khớp bản gốc. Đã tải lại và kiểm tra hai ONNX. Không gắn bucket này vào Worker.
+- [x] Kiểm tra ZIP runtime staging trùng bản cục bộ. Rust tải tiếp 11.950.303 byte trong 5,26 giây sau khi giữ 4.358.117 byte, phục hồi gói màu lỗi và warm DirectML với model cục bộ.
+
+## P0 — Worker ONNX và workspace
+
+- [x] Triển khai pkfoto-models-staging với binding riêng và danh sách hai SHA-256. Worker tài nguyên công khai không thay đổi. Kiểm tra token thiếu/sai 403 và đường dẫn kho lưu trữ 404.
+- [x] Rust tải hai model thật qua Worker, tiếp tục từ 65.536 byte, xác minh SHA-256 và chạy DirectML trả 106 điểm trên dữ liệu thử. Xem [trình chạy staging](private-assets.md).
+- [x] Thêm quản lý model trong Phần cứng, trạng thái từng model, tải phần còn thiếu và hiển thị tiến độ. Build debug Windows và kiểm thử giao diện mô phỏng EN/VI đạt.
+- [x] Thử nạp trực tiếp 94 file LK Magic bằng ONNX Runtime từ Rust. 94 lỗi đọc Protobuf, ONNX đối chứng nạp thành công.
+- [ ] Kiểm tra thao tác thực tế trên WebView Windows sạch, không có sẵn các ONNX.
+- [ ] Xác định định dạng từ tài liệu hoặc SDK của nhà cung cấp trước khi tích hợp LK Magic. Chưa mở phân phối công khai.
+
+## P0 — Kiểm thử ứng dụng và NSIS trên máy Windows hiện tại
+
+- [x] WebView2 debug với cache trống, không dùng ONNX có sẵn. Tải hai model từ Phần cứng, xác minh SHA-256, đóng mở lại và xác nhận thời gian ghi cache không đổi.
+- [x] NSIS staging 6.064.454 byte. Ba lượt cài riêng biệt 8.020, 8.252 và 7.100 ms. Kiểm tra bốn gói và dùng lại cache. Lượt cuối mở WebView đã cài khi không còn token, cả hai model báo đã xác minh. Đã gỡ bản thử.
+- [x] Rust kiểm tra 94 file LK Magic, không nạp được trực tiếp bằng ONNX Runtime và không có bảng gốc FlatBuffers hợp lệ ở dạng tiêu chuẩn. Xem [phương án SDK](private-assets.md).
+- [ ] Kiểm thử Windows sạch với bộ cài release có chữ ký và quyền tải model được cấp cho máy mới.
+
+## P0 — Retouch GPU và quản lý cache ngày 23/12/2026
+
+- [x] WebGL2 làm mịn và tăng nét theo mặt nạ, chia ô có vùng đệm, dự phòng CPU. [Đo GPU và DirectML](performance.md) trong WebView2 và Rust release. Kiểm tra ảnh gốc 910 × 1137 giữa preview và render bất đồng bộ đạt.
+- [x] Phần cứng hiển thị dung lượng, mã SHA-256 rút gọn, trạng thái lỗi và nút xóa có xác nhận khi có quyền tải lại. Kiểm tra WebView xóa riêng UltraFace, chỉ tải lại một file rồi mở lại. Rust kiểm tra cache lỗi và giữ nguyên file ngoài danh sách.
+- [x] NSIS debug 6.075.280 byte, cài trong 7,437 giây trên máy hiện tại, xác minh bốn gói. Mở lại không có token và gỡ staging thành công.
+- [x] [Phương án SDK Windows và thư hỏi nhà cung cấp](lk-sdk.md). Chưa gửi thư.
+- [ ] SDK có hợp đồng đầu vào, mẫu đối chứng và quyền sử dụng 94 file. Đánh giá chất lượng trên ảnh gốc độ phân giải cao và nhiều tông da.

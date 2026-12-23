@@ -1353,3 +1353,18 @@ dialog label {
     transition: none !important;
   }
 }
+
+#modelManager {
+  background: var(--accent-soft);
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+}
+#modelManager .row { justify-content: space-between; flex-wrap: wrap; }
+#modelRows .row { margin-top: 10px; font-size: 12px; }
+#modelNote { color: var(--text-muted); display:block; margin-top:6px; }
+#modelManager [hidden] { display:none; }
+
+#modelRows small { color:var(--text-muted); font-variant-numeric:tabular-nums; }
+#modelRows .row small { flex-basis:65%; }
+#modelRows > small { display:block; margin-top:12px; }

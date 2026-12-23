@@ -20,6 +20,57 @@ fn origin() -> String {
     }
     option_env!("PK_ASSET_ORIGIN").unwrap_or(BASE).to_owned()
 }
+const MODEL_BASE: &str = "https://pkfoto-models-staging.clf-api.workers.dev/pkfoto";
+fn model_token() -> Option<String> {
+    std::env::var("PK_MODEL_TOKEN")
+        .ok()
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+pub async fn prepare_models(root: &Path) -> Result<(), String> {
+    if model_token().is_none() && manifest().await.models.is_empty() {
+        return Ok(());
+    }
+    let local = std::env::current_exe()
+        .map_err(err)?
+        .parent()
+        .ok_or("Missing install directory")?
+        .join("ai");
+    portrait_models(root, &local).await?;
+    Ok(())
+}
+fn pins() -> [(&'static str, &'static str, usize); 2] {
+    use pk_photo_core::ultra::{FACE_HASH, LANDMARK_HASH};
+    [
+        ("face", FACE_HASH, 1270727),
+        ("landmark", LANDMARK_HASH, 5775014),
+    ]
+}
+pub fn model_status(root: &Path, local: &Path) -> serde_json::Value {
+    let cache = root.join(CACHE);
+    let rows = pins().map(|(id, pin, size)| {
+        let hash = pin.to_ascii_lowercase();
+        let valid = |path: PathBuf| {
+            path.metadata().is_ok_and(|f| f.len() == size as u64)
+                && fs::read(path).is_ok_and(|data| packs::sha256_hex(&data) == hash)
+        };
+        let file=cache.join(&hash);
+        let partial=cache.join(format!("{hash}.part"));
+        let disk_bytes=[&file,&partial].iter().filter(|p|plain(p)).filter_map(|p|p.metadata().ok()).map(|m|m.len()).sum::<u64>();
+        let status = if plain(&file) && valid(file.clone()) {
+            "cached"
+        } else if valid(local.join(format!("{id}.onnx"))) {
+            "local"
+        } else if plain(&file) {
+            "corrupt"
+        } else if plain(&partial) {
+            "partial"
+        } else {
+            "missing"
+        };
+        serde_json::json!({"id":id,"size":size,"status":status,"sha256":hash,"diskBytes":disk_bytes})
+    });
+    serde_json::json!({"rows":rows,"canDownload":enabled() && model_token().is_some()})
+}
 const CACHE: &str = "staging-packs";
 pub static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 fn report(stage: &str, kind: &str, done: usize, total: usize, speed: f64) {
@@ -155,8 +206,14 @@ async fn download(root: &Path, hash: &str, ext: &str, size: usize) -> Result<Vec
         .connect_timeout(Duration::from_secs(8))
         .build()
         .map_err(err)?;
-    let mut request = client
-        .get(format!("{}/{hash}.{ext}", origin()))
+    let mut request =
+        if let Some(token) = model_token().filter(|_| ext == "onnx" && origin() == BASE) {
+            client
+                .get(format!("{MODEL_BASE}/{hash}.onnx"))
+                .bearer_auth(token)
+        } else {
+            client.get(format!("{}/{hash}.{ext}", origin()))
+        }
         .header("Accept-Encoding", "identity");
     if offset > 0 {
         request = request.header("Range", format!("bytes={offset}-"));
@@ -398,6 +455,9 @@ fn prune(root: &Path, m: &Manifest) -> Result<(), String> {
         let Some(name) = name.to_str() else { continue };
         let hash = name.strip_suffix(".part").unwrap_or(name);
         if packs::valid_sha256_hex(hash)
+            && !pins()
+                .iter()
+                .any(|(_, pin, _)| pin.eq_ignore_ascii_case(hash))
             && !active.iter().any(|x| x.as_str() == hash)
             && plain(&item.path())
         {
@@ -434,20 +494,76 @@ fn plain(path: &Path) -> bool {
         .is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0)
 }
 
-pub async fn portrait_models(root: &Path, local: &Path) -> Result<bool, String> {
-    use pk_photo_core::ultra::{FACE_HASH, LANDMARK_HASH, MODEL_CACHE};
-    static LOCK: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
-    let _guard = LOCK.lock().await;
-    if MODEL_CACHE.get().is_some() {
-        return Ok(false);
+static MODEL_LOCK: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+
+pub async fn clear_model(root: &Path, id: &str) -> Result<(), String> {
+    let _guard = MODEL_LOCK.lock().await;
+    let (_, pin, _) = pins()
+        .into_iter()
+        .find(|p| p.0 == id)
+        .ok_or("Unknown portrait model")?;
+    let cache = root.join(CACHE);
+    pk_photo_core::real_dir(root)?;
+    pk_photo_core::real_dir(&cache)?;
+    let key = pin.to_ascii_lowercase();
+    for path in [cache.join(format!("{key}.part")), cache.join(key)] {
+        if plain(&path) {
+            fs::remove_file(path).map_err(err)?;
+        }
     }
+    Ok(())
+}
+
+#[test]
+fn scoped_model_cleanup() {
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cache = root.join(CACHE);
+        fs::create_dir(&cache).unwrap();
+        let key = pins()[0].1.to_ascii_lowercase();
+        for name in [
+            key.clone(),
+            format!("{key}.part"),
+            pins()[1].1.to_ascii_lowercase(),
+            "photo.jpg".to_owned(),
+        ] {
+            fs::write(cache.join(name), b"bad").unwrap();
+        }
+        let status = model_status(root, root);
+        assert_eq!(status["rows"][0]["status"], "corrupt");
+        assert_eq!(status["rows"][0]["diskBytes"], 6);
+        assert!(clear_model(root, "../photo.jpg").await.is_err());
+        clear_model(root, "face").await.unwrap();
+        assert!(cache.join("photo.jpg").is_file());
+        assert!(cache.join(pins()[1].1.to_ascii_lowercase()).is_file());
+        assert_eq!(model_status(root, root)["rows"][0]["diskBytes"], 0);
+    });
+}
+
+pub async fn portrait_models(root: &Path, local: &Path) -> Result<bool, String> {
+    use pk_photo_core::ultra::MODEL_CACHE;
+    let _guard = MODEL_LOCK.lock().await;
+    let initialized = MODEL_CACHE.get().is_some();
     let m = manifest().await;
     use futures_util::{StreamExt, TryStreamExt, stream};
     let mut jobs = Vec::new();
-    for (id, pin) in [("face", FACE_HASH), ("landmark", LANDMARK_HASH)] {
-        let Some(pack) = m.models.get(id) else {
+    for (id, pin, size) in pins() {
+        let pinned = (pin.to_ascii_lowercase(), size);
+        let cached = root.join(CACHE).join(&pinned.0);
+        let pack = if cached.is_file() || (model_token().is_some() && origin() == BASE) {
+            &pinned
+        } else if let Some(pack) = m.models.get(id) {
+            pack
+        } else {
             continue;
         };
+        if initialized
+            && cached.is_file()
+            && fs::read(&cached).is_ok_and(|b| packs::sha256_hex(&b) == pinned.0)
+        {
+            continue;
+        }
         if !pack.0.eq_ignore_ascii_case(pin) {
             return Err(format!("Unsupported model {id}"));
         }
@@ -476,16 +592,46 @@ pub async fn portrait_models(root: &Path, local: &Path) -> Result<bool, String> 
 #[ignore = "run via node tests/model-stream.mjs with local models"]
 fn local_model_stream() {
     use pk_photo_core::ultra::{Detector, RUNTIME_DIR};
-    assert_ne!(origin(), BASE);
+    assert!(origin() != BASE || model_token().is_some());
     tauri::async_runtime::block_on(async {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let local = root.join("empty");
-        assert_eq!(manifest().await.models.len(), 2);
+        if origin() != BASE {
+            assert_eq!(manifest().await.models.len(), 2);
+        }
         assert!(!root.join(CACHE).exists());
+        if origin() == BASE {
+            let hash = pins()[0].1.to_ascii_lowercase();
+            let url = format!("{MODEL_BASE}/{hash}.onnx");
+            assert_eq!(reqwest::get(&url).await.unwrap().status(), 403);
+            let response = reqwest::Client::new()
+                .get(url)
+                .bearer_auth(model_token().unwrap())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            let prefix = response.bytes().await.unwrap();
+            fs::create_dir_all(root.join(CACHE)).unwrap();
+            fs::write(
+                root.join(CACHE).join(format!("{hash}.part")),
+                &prefix[..65536],
+            )
+            .unwrap();
+        }
+        let before = model_status(root, &local);
+        assert_eq!(before["rows"][1]["status"], "missing");
+        if origin() == BASE {
+            assert_eq!(before["rows"][0]["status"], "partial");
+        }
         let a = portrait_models(root, &local).await;
         let b = portrait_models(root, &local).await;
         assert!(a.unwrap());
+        for row in model_status(root, &local)["rows"].as_array().unwrap() {
+            assert_eq!(row["status"], "cached");
+        }
         assert!(!b.unwrap());
         assert_eq!(fs::read_dir(root.join(CACHE)).unwrap().count(), 2);
         RUNTIME_DIR

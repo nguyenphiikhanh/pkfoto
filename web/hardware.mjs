@@ -4,6 +4,67 @@ export function bindHardware(invoke, language, handleFailure) {
   const stats = document.getElementById("deviceStats");
   const refresh = document.getElementById("refreshDevice");
   let generation = 0;
+  const panel = document.getElementById("modelManager");
+  const rows = document.getElementById("modelRows");
+  const note = document.getElementById("modelNote");
+  const install = document.getElementById("installModels");
+  let busy = false;
+  async function models(download = false,remove = null) {
+    if (busy) return;
+    busy = true;
+    install.disabled = true;
+    const t = language();
+    if (download) note.textContent = t.packLabels.checking;
+    try {
+      const result = await invoke("portrait_assets", {install:download,remove});
+      if (!result?.rows) return;
+      panel.hidden = false;
+      rows.replaceChildren();
+      let missing = false;
+      let disk=0;
+      for (const {id,size,status,sha256,diskBytes=0} of result.rows) {
+        const line = add("div","",rows);
+        line.className = "row";
+        add("span", t.modelStates[id]+" · "+(size/1048576).toFixed(2)+" MiB", line);
+        const value = add("span",t.modelStates[status],line);
+        value.dataset.bytes = size;
+        disk+=diskBytes;
+        if (sha256) {
+          const meta=add("small","SHA-256 "+sha256.slice(0,12)+" · "+(diskBytes/1048576).toFixed(2)+" MiB",line);
+          meta.title=sha256;
+        }
+        if (diskBytes && result.canDownload) {
+          const clear=add("button",t.clearModel,line);
+          clear.dataset.remove=id;
+          clear.onclick=()=>{
+            if(busy)return;
+            if(clear.textContent===t.confirmModel)return models(false,id);
+            clear.textContent=t.confirmModel;
+            setTimeout(()=>{clear.textContent=t.clearModel;},4000);
+          };
+        }
+        missing ||= ["missing","partial","corrupt"].includes(status);
+      }
+      add("small",t.modelDisk+" · "+(disk/1048576).toFixed(2)+" MiB",rows);
+      install.textContent=result.rows.some(r=>r.status==="corrupt")?t.repairModels:t.getModels;
+      install.hidden = !missing || !result.canDownload;
+      note.textContent = missing && !result.canDownload ? t.modelAccess :
+        missing && download ? t.modelError : "";
+    } catch {
+      panel.hidden = false;
+      note.textContent = t.modelError;
+    } finally {
+      busy = false;
+      install.disabled = false;
+    }
+  }
+  install.onclick = () => models(true);
+  window.__TAURI__.event?.listen("pack-progress", ({payload:p}) => {
+    if (p.kind !== "onnx" || !dialog.open) return;
+    if (p.stage === "modelsReady") return models();
+    const label = rows.querySelector('[data-bytes="'+Number(p.total)+'"]');
+    if (label && p.total) label.textContent = language().packLabels[p.stage]+" "+Math.floor(100*p.done/p.total)+"%";
+  }).catch(console.error);
 
   function add(tag, text, parent = stats) {
     const element = document.createElement(tag);
@@ -14,6 +75,7 @@ export function bindHardware(invoke, language, handleFailure) {
 
   async function update() {
     const id = ++generation;
+    models();
     const t = language();
     const number = new Intl.NumberFormat(document.documentElement.lang);
     const mib = (bytes) =>

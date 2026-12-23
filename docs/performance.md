@@ -88,3 +88,25 @@ Rust release, RTX 2060, ORT DirectML 1.24.4, UltraFace RFB 320. PATH chỉ có W
 | Riêng 106 điểm, trung vị | 4,38 | 2,11 |
 
 DXGI local của tiến trình đo 0 trước tải, 84.049.920 byte sau làm nóng và sau lô, 0 sau drop. Chưa lấy mẫu đỉnh. Chưa đo WebView, IPC, thời gian chờ khi bấm sớm hay chất lượng điểm theo nhãn chuẩn. UltraFace bỏ sót mặt trên banner photo-retouching-DCdMoL-2.jpg giữ tỷ lệ 640 × 159. Phép đo trước ép ảnh về 640 × 480 nên không so sánh trực tiếp.
+
+## Retouch trên Windows ngày 23/12/2026
+
+WebView2 debug, ANGLE Direct3D 11, NVIDIA RTX 2060. Ảnh sample.jpg 910 × 1137 được co giãn để đo tải tính toán. Phép đo trên bộ đệm RGBA gồm upload, lọc, đọc lại và chép kết quả. Không gồm phát hiện mặt, vẽ canvas, đọc RAW hay mã hóa JPEG. Làm mịn 75, tăng nét 15, mặt nạ lấy từ kết quả phát hiện của examples/face.rs. Tổng hợp hai lần chạy có cùng shader cuối, bỏ lần đầu của mỗi kích thước.
+
+| Kích thước | Số lượt | CPU trung vị | GPU trung vị | Biên độ GPU | Tỉ lệ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1200 × 1500 | 18 | 125,85 ms | 6,9 ms | 6,2–13,3 ms | 18,24× |
+| 4000 × 6000 | 6 | 1490,05 ms | 155,6 ms | 87,2–198 ms | 9,58× |
+
+Lần đầu ở 1,8 MP mất 125,8–131,7 ms. 24 MP có 7 giá trị kênh lệch trên 1 mức, lớn nhất 3/255. Bài 2111 × 2077 kiểm tra chia ô, không dùng mặt nạ và chia đôi ảnh, chênh lệch lớn nhất 3/255. Ở độ phân giải gốc, phát hiện 106 điểm và kiểm tra hai đường render cho kết quả RGBA giống nhau. Chưa đo chất lượng trên bộ ảnh nhiều tông da. Shader sử dụng ba texture 2048 × 2048 RGBA8, tổng dung lượng nội dung 48 MiB, lên lịch giải phóng khi không dùng trong 60 giây. Còn cần bộ đệm đầu ra trên RAM. Tự dùng CPU khi có xóa phông, dưới 65.536 pixel, trên 64 triệu pixel hoặc WebGL2 không khả dụng.
+
+Rust release, 512 × 640, 100 lượt sau 5 lượt làm nóng. CPU 16,66 ms trung vị và 17,50 ms p95 cho phát hiện mặt cộng landmark. DirectML 10,25 ms và 11,78 ms. Riêng landmark 1,91 ms trung vị trên GPU. Khởi tạo và làm nóng DirectML 1,65 giây, CPU 110 ms. DXGI báo 84.049.920 byte bộ nhớ cục bộ trong tiến trình đo DirectML sau khi làm nóng, về 0 sau khi giải phóng. Không cộng số liệu này với WebView2 để suy ra VRAM toàn ứng dụng.
+
+Chạy lại từ gốc dự án sau khi chuẩn bị sample.jpg và các ONNX trong artifacts/ai
+
+```powershell
+cargo build --offline --locked --manifest-path src-tauri/Cargo.toml
+pwsh -NoProfile -File scripts/retouch-webview.ps1
+cargo run --release --locked --offline --manifest-path src-tauri/photo-core/Cargo.toml --example face -- artifacts/ai/sample.jpg gpu
+cargo run --release --locked --offline --manifest-path src-tauri/photo-core/Cargo.toml --example face -- artifacts/ai/sample.jpg cpu
+```

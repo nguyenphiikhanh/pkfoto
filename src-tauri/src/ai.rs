@@ -93,7 +93,11 @@ pub async fn ai_detect_faces(
         return Err("Invalid RGBA frame".into());
     }
     #[cfg(windows)]
-    if let Some(local) = model_dir().filter(|_| crate::download::enabled()) {
+    if let Some(local) = model_dir().filter(|_| {
+        crate::download::enabled()
+            && (pk_photo_core::ultra::MODEL_CACHE.get().is_none()
+                || DETECTOR.lock().is_ok_and(|slot| slot.is_none()))
+    }) {
         use tauri::Manager;
         let root = crate::download::cache_root(_app.path().app_local_data_dir().map_err(err)?);
         match crate::download::portrait_models(&root, &local).await {
@@ -143,6 +147,13 @@ use pk_photo_core::ultra::{can_preload, local_memory, should_release};
 #[cfg(windows)]
 fn model_dir() -> Option<std::path::PathBuf> {
     if cfg!(debug_assertions) {
+        let qa = crate::download::cache_root(std::path::PathBuf::new());
+        if !qa.as_os_str().is_empty()
+            && std::env::var_os("PK_MODEL_UI_TEST").is_some()
+            && std::env::var_os("PK_RETOUCH_BENCH").is_none()
+        {
+            return Some(qa.join("empty-ai"));
+        }
         Some(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()?
@@ -238,4 +249,40 @@ fn native_detect(
         }
     }
     (None, vec![])
+}
+
+#[tauri::command]
+pub async fn portrait_assets(
+    app: tauri::AppHandle,
+    state: Shared<'_>,
+    install: bool,
+    remove: Option<String>,
+) -> Result<Value, String> {
+    check(&state)?;
+    #[cfg(windows)]
+    {
+        use crate::download;
+        use tauri::Manager;
+        let root = download::cache_root(app.path().app_local_data_dir().map_err(err)?);
+        let local = model_dir().ok_or("Missing model directory")?;
+        if let Some(id) = remove {
+            download::clear_model(&root, &id).await?;
+            *DETECTOR.lock().map_err(err)? = None;
+        } else if install && download::enabled() {
+            match download::portrait_models(&root, &local).await {
+                Ok(true) => *DETECTOR.lock().map_err(err)? = None,
+                Ok(false) => {}
+                Err(e) => {
+                    download::finished(false);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(download::model_status(&root, &local))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, install, remove);
+        Ok(Value::Null)
+    }
 }

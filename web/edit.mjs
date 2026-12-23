@@ -1,3 +1,4 @@
+import { gpuRetouch } from "./retouch.mjs";
 import { matchCurve } from "./references.mjs";
 export const defaults = () => ({
   look: 0,
@@ -347,13 +348,26 @@ export function applySpatialBuffer(
         const bg = detailBlur[i + 1];
         const bb = detailBlur[i + 2];
         const diff = Math.abs(r - br) + Math.abs(g - bg) + Math.abs(b - bb);
-        const isSkin = r > g && r > b && r - g >= 8 && r > 60;
+        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+        const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+        // YCbCr skin bounds reject eyes, brows, hair and most background colors.
+        const isSkin = luma > 55 && cb >= 77 && cb <= 127 && cr >= 133 && cr <= 173;
         if (isSkin && diff < 72) {
           const edgeKeep = 1 - diff / 72;
-          const blend = skinAmt * 0.75 * edgeKeep * edgeKeep;
-          r += (br - r) * blend;
-          g += (bg - g) * blend;
-          b += (bb - b) * blend;
+          const blend = skinAmt * 0.85 * edgeKeep * edgeKeep;
+          // Blend in luminance space to avoid color casts while retaining broad facial shading.
+          const blurLuma = 0.299 * br + 0.587 * bg + 0.114 * bb;
+          const targetLuma = luma + (blurLuma - luma) * blend;
+          const chromaBlend = blend * 0.55;
+          r += (br - r) * chromaBlend;
+          g += (bg - g) * chromaBlend;
+          b += (bb - b) * chromaBlend;
+          const mixedLuma = 0.299 * r + 0.587 * g + 0.114 * b;
+          const lumaDelta = targetLuma - mixedLuma;
+          r += lumaDelta;
+          g += lumaDelta;
+          b += lumaDelta;
         }
       }
 
@@ -436,7 +450,9 @@ export function draw(
     }
     if (spatial) {
       const frame = ctx.getImageData(0, 0, width, height);
-      applySpatialBuffer(frame.data, width, height, settings, mask, splitX);
+      if (!gpuRetouch(frame.data, width, height, settings, mask, splitX)) {
+        applySpatialBuffer(frame.data, width, height, settings, mask, splitX);
+      }
       ctx.putImageData(frame, 0, 0);
     }
   }
@@ -487,7 +503,9 @@ export async function drawAsync(
       if (shouldCancel()) return false;
     }
     const frame = ctx.getImageData(0, 0, width, height);
-    applySpatialBuffer(frame.data, width, height, settings, mask, 0);
+    if (!gpuRetouch(frame.data, width, height, settings, mask, 0)) {
+      applySpatialBuffer(frame.data, width, height, settings, mask, 0);
+    }
     ctx.putImageData(frame, 0, 0);
   }
   return true;
