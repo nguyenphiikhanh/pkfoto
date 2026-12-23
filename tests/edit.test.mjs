@@ -412,3 +412,59 @@ test("Cooperative drawAsync matches synchronous draw byte-for-byte and yields be
   });
   assert.equal(cancelled, false);
 });
+
+import {
+  hasNativeRetouch,
+  needsAiMatting,
+  needsAiParsing,
+} from "../web/edit.mjs";
+
+test("Studio color filters and LK Magic retouch helpers behave predictably", () => {
+  const sample = new Uint8ClampedArray([180, 140, 110, 255]);
+  assert.deepEqual(
+    adjust(sample.slice(), { ...defaults(), filter: "none" }, colors[0]),
+    sample,
+  );
+  for (const id of ["oxygen", "porcelain", "soft", "film", "vintage", "cinematic"]) {
+    const out = adjust(sample.slice(), { ...defaults(), filter: id }, colors[0]);
+    assert.equal(out[3], 255);
+    assert.ok(
+      out[0] !== sample[0] || out[1] !== sample[1] || out[2] !== sample[2],
+      `filter ${id} should transform RGB`,
+    );
+  }
+
+  assert.equal(hasNativeRetouch(defaults()), false);
+  assert.equal(hasNativeRetouch({ ...defaults(), blemish: 55 }), true);
+  assert.equal(hasNativeRetouch({ ...defaults(), bgMode: "blue" }), true);
+  assert.equal(hasNativeRetouch({ ...defaults(), liquify: [{ x0: 0.4, y0: 0.4, x1: 0.45, y1: 0.4, radius: 0.08, strength: 0.5 }] }), true);
+  assert.equal(needsAiMatting(defaults()), false);
+  assert.equal(needsAiMatting({ ...defaults(), bgBlur: 40 }), true);
+  assert.equal(needsAiMatting({ ...defaults(), bgMode: "white" }), true);
+  assert.equal(needsAiParsing(defaults()), false);
+  assert.equal(needsAiParsing({ ...defaults(), teethWhiten: 60 }), true);
+  assert.equal(needsAiParsing({ ...defaults(), clothSmooth: 50 }), true);
+
+  const extended = normalizePreset({
+    name: "Studio Bridal",
+    filter: "porcelain",
+    blemish: 70,
+    faceSlim: 140,
+    chinLength: -120,
+    teethWhiten: 50,
+    lipIntensity: 40,
+    lipColor: "coral",
+    clothSmooth: 60,
+    bgMode: "gray",
+    bgClean: 45,
+  });
+  assert.equal(extended.filter, "porcelain");
+  assert.equal(extended.blemish, 70);
+  assert.equal(extended.faceSlim, 100);
+  assert.equal(extended.chinLength, -100);
+  assert.equal(extended.lipColor, "coral");
+  assert.equal(extended.bgMode, "gray");
+  assert.equal(extended.clothSmooth, 60);
+  const roundtrip = parsePresetBundle(serializePresetBundle([extended]));
+  assert.deepEqual(roundtrip[0], extended);
+});

@@ -1,5 +1,6 @@
 const manifestKey = "pkfoto/manifest.json";
 const missing = () => new Response(null, {status:404});
+const modelIds = ["face", "landmark", "matting", "parsing"];
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname.slice(1);
@@ -15,7 +16,7 @@ export default {
     });
     const zip = path.endsWith(".zip");
     const model = path.endsWith(".onnx");
-    const pack = model ? ["face","landmark"].map(id=>manifest.models?.[id]).find(p=>p && path==="pkfoto/"+p.sha256+".onnx") :
+    const pack = model ? modelIds.map(id=>manifest.models?.[id]).find(p=>p && path==="pkfoto/"+p.sha256+".onnx") :
       zip ? manifest.runtime : manifest.colors;
     if (!pack || path !== "pkfoto/"+pack.sha256+(model?".onnx":zip?".zip":".json")) return missing();
     const range = head ? null : request.headers.get("Range");

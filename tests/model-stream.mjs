@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 const manifest=JSON.parse(readFileSync("worker/manifest.json"));
 const objects=new Map(), requests=[];
 manifest.models={};
-for(const id of ["face","landmark"]){
+for(const id of ["face","landmark","matting","parsing"]){
   const body=readFileSync("artifacts/ai/"+id+".onnx");
   const sha256=createHash("sha256").update(body).digest("hex");
   manifest.models[id]={sha256,bytes:body.length};

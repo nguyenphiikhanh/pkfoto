@@ -7,6 +7,7 @@ pub mod metadata;
 pub mod names;
 pub mod packs;
 pub mod portrait;
+pub mod retouch;
 use image::{
     DynamicImage, ImageDecoder, ImageFormat, ImageReader,
     codecs::tiff::TiffDecoder,

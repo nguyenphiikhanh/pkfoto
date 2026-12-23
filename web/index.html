@@ -176,6 +176,13 @@
             </svg>
             <span data-t="autoFace"></span>
           </button>
+          <button id="liquify" aria-pressed="false">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3c-2.5 3.5-6 7.2-6 11a6 6 0 0 0 12 0c0-3.8-3.5-7.5-6-11z" fill="none" stroke="currentColor" stroke-width="1.9" />
+              <path d="M9.5 14.5a2.5 2.5 0 0 0 5 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            </svg>
+            <span data-t="liquify"></span>
+          </button>
           <span class="tool-sep" aria-hidden="true"></span>
           <button id="compare" aria-pressed="false">
             <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -195,6 +202,7 @@
         <section>
           <canvas hidden></canvas>
           <div id="region" hidden></div>
+          <div id="liquifyCursor" class="liquify-cursor" hidden></div>
           <button id="empty">
             <img class="empty-logo" src="assets/pk-logo-icon.png" alt="" width="56" height="56" />
             <strong>＋</strong>
@@ -205,6 +213,11 @@
 
         <div id="toolsHelp">
           <span id="hint"></span>
+          <div id="liquifyControls" class="liquify-controls" hidden>
+            <label for="liquifyRadius" data-t="liquifyBrush"></label>
+            <input id="liquifyRadius" type="range" min="3" max="22" value="9" />
+          </div>
+          <button id="clearLiquify" data-t="clearLiquify" hidden></button>
           <button id="uncrop" data-t="uncrop" hidden></button>
           <button id="unmask" data-t="unmask" hidden></button>
         </div>
@@ -226,8 +239,57 @@
                 <option data-t="rose"></option>
                 <option id="matching" hidden disabled></option>
               </select>
+              <select id="studioFilter" aria-label="Studio Filter">
+                <option value="none" data-t="filterNone"></option>
+                <option value="oxygen" data-t="filterOxygen"></option>
+                <option value="porcelain" data-t="filterPorcelain"></option>
+                <option value="soft" data-t="filterSoft"></option>
+                <option value="film" data-t="filterFilm"></option>
+                <option value="vintage" data-t="filterVintage"></option>
+                <option value="cinematic" data-t="filterCinematic"></option>
+              </select>
             </div>
+
+            <!-- One-click Portrait AI Analysis bar (pulls verified ONNX models from R2) -->
+            <div class="ai-analyze-bar" id="aiPortraitBar">
+              <button id="analyzeAi" class="ai-analyze-btn" type="button">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" />
+                </svg>
+                <span data-t="analyzeAi"></span>
+              </button>
+              <small id="aiBadge" class="ai-badge" hidden></small>
+            </div>
+
             <div id="sliders"></div>
+
+            <!-- Lipstick shade & Studio Background controls injected in-place cleanly -->
+            <div class="panel-group" id="sec-makeup-extras">
+              <div class="sub-label" data-t="lipShade"></div>
+              <div id="lipSwatches" class="swatch-row" role="radiogroup" aria-label="Lip shade">
+                <button type="button" class="color-dot active" data-lip="rose" style="--swatch:#d84c66" data-t-title="lipRose"></button>
+                <button type="button" class="color-dot" data-lip="coral" style="--swatch:#e8604a" data-t-title="lipCoral"></button>
+                <button type="button" class="color-dot" data-lip="berry" style="--swatch:#a42a52" data-t-title="lipBerry"></button>
+                <button type="button" class="color-dot" data-lip="nude" style="--swatch:#ce7e6e" data-t-title="lipNude"></button>
+                <button type="button" class="color-dot" data-lip="crimson" style="--swatch:#c41c2e" data-t-title="lipCrimson"></button>
+              </div>
+            </div>
+
+            <div class="panel-group" id="sec-bg-extras">
+              <div class="sub-label" data-t="bgReplace"></div>
+              <select id="bgMode" aria-label="Studio background">
+                <option value="original" data-t="bgOriginal"></option>
+                <option value="white" data-t="bgWhite"></option>
+                <option value="blue" data-t="bgBlue"></option>
+                <option value="red" data-t="bgRed"></option>
+                <option value="gray" data-t="bgGray"></option>
+                <option value="dark" data-t="bgDark"></option>
+                <option value="custom" data-t="bgCustom"></option>
+              </select>
+              <button id="pickBg" type="button" data-t="pickBg" hidden></button>
+              <input id="bgFile" type="file" accept="image/*" hidden />
+            </div>
+
             <div class="panel-group" id="sec-presets" data-group="presets">
               <h3 class="studio-section-title" data-t="presets"></h3>
               <input id="presetName" type="text" maxlength="60" data-placeholder="presetName" />
@@ -286,6 +348,10 @@
             <img src="assets/icons/menu-portrait.png" alt="" width="30" height="30" />
             <span class="bar-label" data-t="navPortrait"></span>
           </button>
+          <button type="button" class="bar-item" data-menu="clothing" role="tab" aria-selected="false">
+            <img src="assets/icons/menu-clothing.png" alt="" width="30" height="30" />
+            <span class="bar-label" data-t="navClothing"></span>
+          </button>
           <button type="button" class="bar-item" data-menu="background" role="tab" aria-selected="false">
             <img src="assets/icons/menu-background.png" alt="" width="30" height="30" />
             <span class="bar-label" data-t="navBackground"></span>
@@ -339,16 +405,16 @@
       <button id="action" hidden></button>
     </dialog>
 
-    <!-- Hardware Diagnostics Dialog -->
+    <!-- Hardware Diagnostics & R2 AI Model Manager Dialog -->
     <dialog id="device" aria-labelledby="deviceTitle">
       <div class="row device-head">
         <img src="assets/pk-logo-icon.png" alt="" width="28" height="28" />
         <h3 id="deviceTitle" data-t="hardware"></h3>
       </div>
       <section id="modelManager" hidden>
-        <div class="row">
+        <div class="row model-head">
           <strong data-t="portraitModels"></strong>
-          <button id="installModels" data-t="getModels"></button>
+          <button id="installModels" class="primary" data-t="getModels"></button>
         </div>
         <div id="modelRows"></div>
         <small id="modelNote" role="status"></small>

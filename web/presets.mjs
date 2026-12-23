@@ -11,9 +11,52 @@ const SLIDER_KEYS = [
   "highlights",
   "shadows",
   "vibrance",
+  "faceSlim",
+  "chinLength",
+  "noseSlim",
+  "mouthSmile",
+  "forehead",
 ];
 
-const POSITIVE_KEYS = ["skinSmooth", "sharpen", "bgBlur"];
+const POSITIVE_KEYS = [
+  "vignette",
+  "blemish",
+  "skinSmooth",
+  "skinWhiten",
+  "darkCircles",
+  "contour3d",
+  "sharpen",
+  "eyeEnlarge",
+  "teethWhiten",
+  "eyeBrighten",
+  "lipIntensity",
+  "blush",
+  "browEnhance",
+  "hairPolish",
+  "clothSmooth",
+  "bgBlur",
+  "bgClean",
+];
+
+const VALID_FILTERS = new Set([
+  "none",
+  "oxygen",
+  "porcelain",
+  "soft",
+  "film",
+  "vintage",
+  "cinematic",
+]);
+const VALID_LIP_COLORS = new Set(["rose", "coral", "berry", "nude", "crimson"]);
+const VALID_BG_MODES = new Set([
+  "original",
+  "white",
+  "blue",
+  "red",
+  "gray",
+  "dark",
+  "custom",
+]);
 
 const ALIASES = {
   exposure: "light",
@@ -30,6 +73,12 @@ const ALIASES = {
   clarity: "sharpen",
   bokeh: "bgBlur",
   backgroundBlur: "bgBlur",
+  acne: "blemish",
+  whitening: "skinWhiten",
+  slimFace: "faceSlim",
+  teeth: "teethWhiten",
+  lipstick: "lipIntensity",
+  clothing: "clothSmooth",
 };
 
 function clampSlider(value, min = -100, max = 100) {
@@ -56,6 +105,15 @@ export function normalizePreset(raw, fallbackName = "") {
   }
   const look = Number(src.look);
   base.look = Number.isInteger(look) && look >= 0 && look <= 3 ? look : 0;
+  if (typeof src.filter === "string" && VALID_FILTERS.has(src.filter)) {
+    base.filter = src.filter;
+  }
+  if (typeof src.lipColor === "string" && VALID_LIP_COLORS.has(src.lipColor)) {
+    base.lipColor = src.lipColor;
+  }
+  if (typeof src.bgMode === "string" && VALID_BG_MODES.has(src.bgMode)) {
+    base.bgMode = src.bgMode;
+  }
   if (
     src.matching &&
     Array.isArray(src.matching.source) &&

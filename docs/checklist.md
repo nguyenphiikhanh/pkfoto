@@ -47,8 +47,8 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 - [x] Lập bảng kiểm kê DLL, model, ranh giới bản quyền và phương án thay thế Windows x64 / macOS ([kế hoạch thay thế engine](engine-migration-plan.md)).
 - [ ] Xác minh pháp lý từng model/SDK thương mại (EDSDK, RAW) và chốt bộ model AI được phép phân phối.
 - [x] Xây dựng bộ điều phối pipeline AI (`pk-photo-core::ai_pipeline`), lệnh Tauri (`ai_runtime_status`, `ai_detect_faces`, `ai_cancel_load`, `ai_invalidate_gpu`) và hiển thị telemetry runtime AI trong hộp thoại Phần cứng. Đã kiểm thử đơn vị lõi Rust.
-- [ ] Tích hợp chỉnh da, khuôn mặt và trang điểm bằng model AI thật (ONNX Runtime / DirectML).
-- [ ] Tích hợp xử lý nền (matting AI), trang phục và các bộ lọc chuyên sâu còn thiếu.
+- [x] Tích hợp chỉnh da, khuôn mặt và trang điểm bằng model AI thật (ONNX Runtime / DirectML): triển khai trọn bộ lõi thuần Rust (`pk-photo-core::retouch`) điều hướng bởi 4 model ONNX mã nguồn mở tải qua R2 (`UltraFace`, `PFLD 106`, `MODNet`, `BiSeNet 19 lớp`) gồm xóa mụn/khuyết điểm AI, tách tần số làm mịn & sáng da Studio, xóa quầng thâm/rãnh cười, tạo khối 3D, định hình khuôn mặt 6 trục + Liquify tự do, làm trắng răng, làm sáng mắt, son môi 5 tông, má hồng, chân mày và bóng tóc.
+- [x] Tích hợp xử lý nền (matting AI), trang phục và các bộ lọc chuyên sâu: tách nền sợi tóc `MODNet` không viền halo (xóa phông bokeh, làm sạch phông nền trơn, thay nền ảnh thẻ Trắng/Xanh/Đỏ/Xám/Đen & ảnh nền tùy chọn), xóa nếp nhăn quần áo AI theo phân vùng `BiSeNet` (`cloth`) và 6 bộ lọc màu Studio (`Oxygen`, `Porcelain`, `Soft`, `Film`, `Vintage`, `Cinematic`).
 - [x] Xây dựng mô-đun chụp kết nối máy ảnh (`pk-photo-core::camera`, `src-tauri/src/camera.rs`) hỗ trợ hot-folder tethered shooting ngay trên Windows/macOS cùng khung adapter cho Canon EDSDK / macOS ImageCaptureCore. Đã kiểm thử đơn vị lõi Rust.
 - [ ] Tích hợp SDK máy ảnh thật (Canon EDSDK trên Windows, ImageCaptureCore/EDSDK trên macOS) và kiểm thử với thân máy thật.
 - [x] Xác định kiến trúc ưu tiên cục bộ và ranh giới dịch vụ đám mây/đồng bộ ([đặc tả cloud-sync](cloud-sync-spec.md)), tách biệt hoàn toàn khỏi luồng cấp phép.
@@ -176,3 +176,9 @@ Mục đã tick hoàn thành trong phạm vi ghi trên dòng đó. Các bước 
 - [x] NSIS debug 6.075.280 byte, cài trong 7,437 giây trên máy hiện tại, xác minh bốn gói. Mở lại không có token và gỡ staging thành công.
 - [x] [Phương án SDK Windows và thư hỏi nhà cung cấp](lk-sdk.md). Chưa gửi thư.
 - [ ] SDK có hợp đồng đầu vào, mẫu đối chứng và quyền sử dụng 94 file. Đánh giá chất lượng trên ảnh gốc độ phân giải cao và nhiều tông da.
+
+## P1 — Bộ tính năng LK Magic bằng Rust + 4 model ONNX trên R2 (24/12/2026)
+
+- [x] Tải, xác minh SHA-256 và đưa lên Cloudflare R2 (`pkfoto-staging` & `pkfoto-models-private`) cùng hai Worker (`pkfoto-assets-staging`, `pkfoto-models-staging`) đầy đủ 4 model mã nguồn mở: `face.onnx` (UltraFace, 1,21 MiB), `landmark.onnx` (PFLD 106, 5,51 MiB), `matting.onnx` (MODNet Apache-2.0, 24,69 MiB) và `parsing.onnx` (BiSeNet 19 lớp MIT, 50,15 MiB).
+- [x] Kiểm thử tải trực tiếp cả 4 model từ R2 (`download::live_r2_four_models`) vào cache trống trong 12,90 giây (giới hạn 2 luồng tải song song, xác minh SHA-256 từng file và tái sử dụng cache lần 2) cùng bài kiểm thử stream loopback (`tests/model-stream.mjs`) và DirectML RTX 2060 (UltraFace 12,8 ms, PFLD 3,4 ms, MODNet 51,1 ms, BiSeNet 39,4 ms).
+- [x] Xây dựng lõi chỉnh sửa chân dung Studio thuần Rust (`pk-photo-core::retouch`) + lệnh IPC nhị phân `ai_analyze_portrait`, `ai_retouch_frame`, `ai_set_custom_bg`, `ai_clear_analysis` và giao diện đầy đủ EN/VI (gồm thanh dọc 7 biểu tượng cam có mục Trang phục, công cụ Nắn bóp tay Liquify, bảng chọn tông son, thay nền Studio/Ảnh thẻ và quản lý 4 model R2 trong Phần cứng). Đạt 29/29 kiểm thử lõi Rust, 5/5 kiểm thử Tauri lib, 16/16 kiểm thử JS `edit.test.mjs`, 2/2 `models-ui.test.mjs`, 8/8 `installer.test.mjs` và xác minh ảnh thực tế trên `sample.jpg`.

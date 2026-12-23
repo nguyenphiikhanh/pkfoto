@@ -1,7 +1,9 @@
 import { gpuRetouch } from "./retouch.mjs";
 import { matchCurve } from "./references.mjs";
+
 export const defaults = () => ({
   look: 0,
+  filter: "none",
   matching: null,
   light: 0,
   contrast: 0,
@@ -11,13 +13,82 @@ export const defaults = () => ({
   highlights: 0,
   shadows: 0,
   vibrance: 0,
+  vignette: 0,
+  blemish: 0,
   skinSmooth: 0,
+  skinWhiten: 0,
+  darkCircles: 0,
+  contour3d: 0,
   sharpen: 0,
+  faceSlim: 0,
+  chinLength: 0,
+  eyeEnlarge: 0,
+  noseSlim: 0,
+  mouthSmile: 0,
+  forehead: 0,
+  teethWhiten: 0,
+  eyeBrighten: 0,
+  lipIntensity: 0,
+  lipColor: "rose",
+  blush: 0,
+  browEnhance: 0,
+  hairPolish: 0,
+  clothSmooth: 0,
   bgBlur: 0,
+  bgClean: 0,
+  bgMode: "original",
+  liquify: [],
   crop: null,
   mask: null,
 });
 export const full = { x: 0, y: 0, w: 1, h: 1 };
+
+// Studio LUTs inspired by LK Magic color filters (additive to the 4 base R2 LUTs).
+const STUDIO_FILTERS = {
+  oxygen: [
+    [0.98, 1.03, 1.06],
+    [4, 8, 12],
+    1.04,
+  ],
+  porcelain: [
+    [1.04, 1.03, 1.05],
+    [10, 9, 12],
+    0.96,
+  ],
+  soft: [
+    [1.03, 1.01, 0.99],
+    [8, 6, 8],
+    0.92,
+  ],
+  film: [
+    [1.04, 1.02, 0.94],
+    [6, 4, 10],
+    1.08,
+  ],
+  vintage: [
+    [1.07, 1.0, 0.88],
+    [10, 6, 12],
+    0.95,
+  ],
+  cinematic: [
+    [1.06, 0.99, 1.03],
+    [-4, -2, 8],
+    1.12,
+  ],
+};
+
+function composeStudioFilter(baseLut, filterName) {
+  const spec = STUDIO_FILTERS[filterName];
+  if (!spec) return baseLut;
+  const [gains, lifts, contrast] = spec;
+  return baseLut.map((channel, c) =>
+    Uint8Array.from({ length: 256 }, (_, v) => {
+      const x = channel[v];
+      const y = (x - 128) * contrast + 128;
+      return Math.max(0, Math.min(255, Math.round(y * gains[c] + lifts[c])));
+    }),
+  );
+}
 
 // Both regions use uncropped image coordinates, so repeated crops stay non-destructive.
 export function region(start, end, crop = full) {
@@ -60,6 +131,7 @@ export function hasAdjustments(settings) {
   return Boolean(
     settings.matching ||
       settings.look ||
+      (settings.filter && settings.filter !== "none") ||
       settings.light ||
       settings.contrast ||
       settings.sat ||
@@ -75,8 +147,68 @@ export function hasSpatialEffects(settings) {
   return Boolean(settings.skinSmooth || settings.sharpen || settings.bgBlur);
 }
 
+// Returns true when any LK Magic Rust AI retouch feature is active.
+export function hasNativeRetouch(settings) {
+  return Boolean(
+    settings.blemish ||
+      settings.skinWhiten ||
+      settings.darkCircles ||
+      settings.contour3d ||
+      settings.faceSlim ||
+      settings.chinLength ||
+      settings.eyeEnlarge ||
+      settings.noseSlim ||
+      settings.mouthSmile ||
+      settings.forehead ||
+      settings.teethWhiten ||
+      settings.eyeBrighten ||
+      settings.lipIntensity ||
+      settings.blush ||
+      settings.browEnhance ||
+      settings.hairPolish ||
+      settings.clothSmooth ||
+      settings.bgClean ||
+      (settings.bgMode && settings.bgMode !== "original") ||
+      settings.vignette ||
+      (Array.isArray(settings.liquify) && settings.liquify.length > 0),
+  );
+}
+
+export function needsAiMatting(settings) {
+  return Boolean(
+    settings.bgBlur ||
+      settings.bgClean ||
+      settings.clothSmooth ||
+      (settings.bgMode && settings.bgMode !== "original"),
+  );
+}
+
+export function needsAiParsing(settings) {
+  return Boolean(
+    settings.blemish ||
+      settings.skinSmooth ||
+      settings.skinWhiten ||
+      settings.darkCircles ||
+      settings.contour3d ||
+      settings.faceSlim ||
+      settings.chinLength ||
+      settings.eyeEnlarge ||
+      settings.noseSlim ||
+      settings.mouthSmile ||
+      settings.forehead ||
+      settings.teethWhiten ||
+      settings.eyeBrighten ||
+      settings.lipIntensity ||
+      settings.blush ||
+      settings.browEnhance ||
+      settings.hairPolish ||
+      settings.clothSmooth,
+  );
+}
+
 // Combine channel transforms once per render. No temporary full-size frame is needed.
 export function transform(settings, lut) {
+  const effectiveLut = composeStudioFilter(lut, settings.filter);
   const light = settings.light || 0;
   const contrastVal = settings.contrast || 0;
   const satVal = settings.sat || 0;
@@ -99,7 +231,7 @@ export function transform(settings, lut) {
   // Fast channel-LUT path whenever only independent per-channel adjustments are active.
   if (satVal === 0 && highlights === 0 && shadows === 0 && vibrance === 0) {
     const gains = [rGain, gGain, bGain];
-    const [r, g, b] = lut.map((channel, c) =>
+    const [r, g, b] = effectiveLut.map((channel, c) =>
       Uint8Array.from({ length: 256 }, (_, v) =>
         channel[index(gains[c] === 1 ? v : v * gains[c])],
       ),
@@ -113,7 +245,7 @@ export function transform(settings, lut) {
     };
   }
 
-  const [red, green, blue] = lut;
+  const [red, green, blue] = effectiveLut;
   // Exact fast saturation path when no white-balance, tone recovery or vibrance is active.
   if (temp === 0 && tint === 0 && highlights === 0 && shadows === 0 && vibrance === 0) {
     return (data, start, end) => {
@@ -243,7 +375,6 @@ function boxBlurRgba(src, width, height, radius) {
   const dst = new Uint8ClampedArray(src.length);
   const windowSize = r * 2 + 1;
 
-  // Horizontal pass
   for (let y = 0; y < height; y++) {
     const row = y * width * 4;
     let sr = 0,
@@ -270,7 +401,6 @@ function boxBlurRgba(src, width, height, radius) {
     }
   }
 
-  // Vertical pass
   for (let x = 0; x < width; x++) {
     let sr = 0,
       sg = 0,
@@ -321,7 +451,6 @@ export function applySpatialBuffer(
     ? boxBlurRgba(data, width, height, Math.max(2, Math.round(scaleRadius * (2 + bgAmt * 6))))
     : null;
 
-  // Subject ellipse: explicit user mask or centered portrait oval fallback when bgBlur is active.
   const subject = mask || { x: 0.2, y: 0.12, w: 0.6, h: 0.76 };
   const rx = Math.max(1, (subject.w * width) / 2);
   const ry = Math.max(1, (subject.h * height) / 2);
@@ -343,7 +472,6 @@ export function applySpatialBuffer(
       const insideSubject = mask ? dist <= 1.0 : true;
 
       if (skinAmt > 0 && insideSubject && detailBlur) {
-        // Edge-preserving bilateral weight + skin hue selectivity (protects eyes, hair and lashes).
         const br = detailBlur[i];
         const bg = detailBlur[i + 1];
         const bb = detailBlur[i + 2];
@@ -351,12 +479,10 @@ export function applySpatialBuffer(
         const luma = 0.299 * r + 0.587 * g + 0.114 * b;
         const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
         const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-        // YCbCr skin bounds reject eyes, brows, hair and most background colors.
         const isSkin = luma > 55 && cb >= 77 && cb <= 127 && cr >= 133 && cr <= 173;
         if (isSkin && diff < 72) {
           const edgeKeep = 1 - diff / 72;
           const blend = skinAmt * 0.85 * edgeKeep * edgeKeep;
-          // Blend in luminance space to avoid color casts while retaining broad facial shading.
           const blurLuma = 0.299 * br + 0.587 * bg + 0.114 * bb;
           const targetLuma = luma + (blurLuma - luma) * blend;
           const chromaBlend = blend * 0.55;
@@ -379,7 +505,6 @@ export function applySpatialBuffer(
       }
 
       if (bgAmt > 0 && bokehBlur && dist > 0.85) {
-        // Smooth feather transition from subject boundary (0.85..1.25) into background bokeh.
         const feather = Math.min(1, (dist - 0.85) / 0.4);
         const mix = feather * feather * (0.35 + bgAmt * 0.65);
         r += (bokehBlur[i] - r) * mix;
@@ -395,7 +520,7 @@ export function applySpatialBuffer(
   return data;
 }
 
-function prepareDraw(canvas, img, settings, luts, max, opaque) {
+function prepareDraw(canvas, img, settings, luts, max, opaque, skipSpatial = false) {
   const source = settings.crop || full;
   const { naturalWidth: w, naturalHeight: h } = img;
   const sw = source.w * w,
@@ -412,7 +537,7 @@ function prepareDraw(canvas, img, settings, luts, max, opaque) {
   }
   ctx.drawImage(img, source.x * w, source.y * h, sw, sh, 0, 0, width, height);
   const mask = settings.mask && projection(settings.mask, source);
-  const spatial = hasSpatialEffects(settings);
+  const spatial = !skipSpatial && hasSpatialEffects(settings);
   if (!hasAdjustments(settings) && !spatial) return null;
   const apply = hasAdjustments(settings)
     ? transform(
@@ -420,7 +545,6 @@ function prepareDraw(canvas, img, settings, luts, max, opaque) {
         settings.matching ? matchCurve(settings.matching) : luts[settings.look],
       )
     : null;
-  // Keep pixel readbacks under 4 MiB per strip even on large exports.
   const rows = Math.max(1, Math.floor(1048576 / width));
   return { ctx, width, height, mask, apply, rows, spatial };
 }
@@ -433,8 +557,9 @@ export function draw(
   max = Infinity,
   opaque = false,
   split = null,
+  skipSpatial = false,
 ) {
-  const plan = prepareDraw(canvas, img, settings, luts, max, opaque);
+  const plan = prepareDraw(canvas, img, settings, luts, max, opaque, skipSpatial);
   const splitX =
     typeof split === "number" && split > 0 && split < 1
       ? Math.round(canvas.width * split)
@@ -456,9 +581,9 @@ export function draw(
       ctx.putImageData(frame, 0, 0);
     }
   }
-  if (splitX > 0) {
+  if (splitX > 0 && !skipSpatial) {
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    ctx.fillStyle = "#c1ff76";
+    ctx.fillStyle = "#ff7a18";
     ctx.fillRect(splitX - 1, 0, 2, canvas.height);
   }
 }
@@ -476,37 +601,44 @@ export async function drawAsync(
     yieldNow = () => new Promise((resolve) => setTimeout(resolve, 0)),
     shouldCancel = () => false,
     now = () => performance.now(),
+    nativeRetouch = null,
   } = {},
 ) {
   if (shouldCancel()) return false;
-  const plan = prepareDraw(canvas, img, settings, luts, max, opaque);
-  if (!plan) return true;
-  const { ctx, width, height, mask, apply, rows, spatial } = plan;
-  let sliceStart = now();
-  if (apply) {
-    for (let y = 0; y < height; y += rows) {
+  const useNative = Boolean(nativeRetouch);
+  const plan = prepareDraw(canvas, img, settings, luts, max, opaque, useNative);
+  if (plan) {
+    const { ctx, width, height, mask, apply, rows, spatial } = plan;
+    let sliceStart = now();
+    if (apply) {
+      for (let y = 0; y < height; y += rows) {
+        if (shouldCancel()) return false;
+        if (y > 0 && shouldYield(sliceStart)) {
+          await yieldNow();
+          if (shouldCancel()) return false;
+          sliceStart = now();
+        }
+        const pixels = ctx.getImageData(0, y, width, Math.min(rows, height - y));
+        processRows(pixels.data, apply, width, height, mask, y);
+        ctx.putImageData(pixels, 0, y);
+      }
+    }
+    if (spatial) {
       if (shouldCancel()) return false;
-      if (y > 0 && shouldYield(sliceStart)) {
+      if (shouldYield(sliceStart)) {
         await yieldNow();
         if (shouldCancel()) return false;
-        sliceStart = now();
       }
-      const pixels = ctx.getImageData(0, y, width, Math.min(rows, height - y));
-      processRows(pixels.data, apply, width, height, mask, y);
-      ctx.putImageData(pixels, 0, y);
+      const frame = ctx.getImageData(0, 0, width, height);
+      if (!gpuRetouch(frame.data, width, height, settings, mask, 0)) {
+        applySpatialBuffer(frame.data, width, height, settings, mask, 0);
+      }
+      ctx.putImageData(frame, 0, 0);
     }
   }
-  if (spatial) {
+  if (useNative) {
     if (shouldCancel()) return false;
-    if (shouldYield(sliceStart)) {
-      await yieldNow();
-      if (shouldCancel()) return false;
-    }
-    const frame = ctx.getImageData(0, 0, width, height);
-    if (!gpuRetouch(frame.data, width, height, settings, mask, 0)) {
-      applySpatialBuffer(frame.data, width, height, settings, mask, 0);
-    }
-    ctx.putImageData(frame, 0, 0);
+    await nativeRetouch(canvas);
   }
   return true;
 }

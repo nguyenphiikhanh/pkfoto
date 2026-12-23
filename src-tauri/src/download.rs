@@ -38,11 +38,13 @@ pub async fn prepare_models(root: &Path) -> Result<(), String> {
     portrait_models(root, &local).await?;
     Ok(())
 }
-fn pins() -> [(&'static str, &'static str, usize); 2] {
-    use pk_photo_core::ultra::{FACE_HASH, LANDMARK_HASH};
+fn pins() -> [(&'static str, &'static str, usize); 4] {
+    use pk_photo_core::ultra::{FACE_HASH, LANDMARK_HASH, MATTING_HASH, PARSING_HASH};
     [
         ("face", FACE_HASH, 1270727),
         ("landmark", LANDMARK_HASH, 5775014),
+        ("matting", MATTING_HASH, 25888640),
+        ("parsing", PARSING_HASH, 52588603),
     ]
 }
 pub fn model_status(root: &Path, local: &Path) -> serde_json::Value {
@@ -69,7 +71,9 @@ pub fn model_status(root: &Path, local: &Path) -> serde_json::Value {
         };
         serde_json::json!({"id":id,"size":size,"status":status,"sha256":hash,"diskBytes":disk_bytes})
     });
-    serde_json::json!({"rows":rows,"canDownload":enabled() && model_token().is_some()})
+    let public_models = parse(include_bytes!("../../worker/manifest.json"))
+        .is_some_and(|m| !m.models.is_empty());
+    serde_json::json!({"rows":rows,"canDownload":enabled() && (model_token().is_some() || public_models)})
 }
 const CACHE: &str = "staging-packs";
 pub static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
@@ -115,12 +119,12 @@ fn parse(raw: &[u8]) -> Option<Manifest> {
     let mut models = std::collections::BTreeMap::new();
     if let Some(entries) = v.get("models") {
         for (id, item) in entries.as_object()? {
-            if !matches!(id.as_str(), "face" | "landmark") {
+            if !matches!(id.as_str(), "face" | "landmark" | "matting" | "parsing") {
                 return None;
             }
             let hash = item["sha256"].as_str()?;
             let bytes = item["bytes"].as_u64()?;
-            if !packs::valid_sha256_hex(hash) || !(1..=64 * 1024 * 1024).contains(&bytes) {
+            if !packs::valid_sha256_hex(hash) || !(1..=128 * 1024 * 1024).contains(&bytes) {
                 return None;
             }
             models.insert(id.clone(), (hash.to_owned(), bytes as usize));
@@ -202,7 +206,11 @@ async fn download(root: &Path, hash: &str, ext: &str, size: usize) -> Result<Vec
     let client = reqwest::Client::builder()
         .https_only(!cfg!(test) || !origin().starts_with("http://127.0.0.1:"))
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(if ext == "json" { 6 } else { 90 }))
+        .timeout(Duration::from_secs(match ext {
+            "json" => 6,
+            "onnx" => 240,
+            _ => 90,
+        }))
         .connect_timeout(Duration::from_secs(8))
         .build()
         .map_err(err)?;
@@ -542,6 +550,10 @@ fn scoped_model_cleanup() {
 }
 
 pub async fn portrait_models(root: &Path, local: &Path) -> Result<bool, String> {
+    ensure_models(root, local, &["face", "landmark", "matting", "parsing"]).await
+}
+
+pub async fn ensure_models(root: &Path, local: &Path, ids: &[&str]) -> Result<bool, String> {
     use pk_photo_core::ultra::MODEL_CACHE;
     let _guard = MODEL_LOCK.lock().await;
     let initialized = MODEL_CACHE.get().is_some();
@@ -549,6 +561,9 @@ pub async fn portrait_models(root: &Path, local: &Path) -> Result<bool, String> 
     use futures_util::{StreamExt, TryStreamExt, stream};
     let mut jobs = Vec::new();
     for (id, pin, size) in pins() {
+        if !ids.contains(&id) {
+            continue;
+        }
         let pinned = (pin.to_ascii_lowercase(), size);
         let cached = root.join(CACHE).join(&pinned.0);
         let pack = if cached.is_file() || (model_token().is_some() && origin() == BASE) {
@@ -598,7 +613,7 @@ fn local_model_stream() {
         let root = temp.path();
         let local = root.join("empty");
         if origin() != BASE {
-            assert_eq!(manifest().await.models.len(), 2);
+            assert_eq!(manifest().await.models.len(), 4);
         }
         assert!(!root.join(CACHE).exists());
         if origin() == BASE {
@@ -633,7 +648,7 @@ fn local_model_stream() {
             assert_eq!(row["status"], "cached");
         }
         assert!(!b.unwrap());
-        assert_eq!(fs::read_dir(root.join(CACHE)).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(root.join(CACHE)).unwrap().count(), 4);
         RUNTIME_DIR
             .set(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -644,7 +659,7 @@ fn local_model_stream() {
             .unwrap();
         let mut detector = Detector::new(&local, true, false).unwrap();
         detector.warm().unwrap();
-        let image = vec![0; 112 * 112 * 4];
+        let image = vec![128; 112 * 112 * 4];
         let face = pk_photo_core::portrait::FaceRegion {
             x: 0.,
             y: 0.,
@@ -653,6 +668,31 @@ fn local_model_stream() {
             confidence: 1.,
         };
         assert_eq!(detector.points(&image, 112, 112, &face).unwrap().len(), 106);
+        let matte = detector.matte(&image, 112, 112).unwrap();
+        assert_eq!(matte.alpha.len(), (matte.width * matte.height) as usize);
+        let parsed = detector.parse_face(&image, 112, 112, Some(&face)).unwrap();
+        assert_eq!(parsed.classes.len(), (parsed.width * parsed.height) as usize);
+    });
+}
+
+#[test]
+#[ignore = "requires live R2 staging network"]
+fn live_r2_four_models() {
+    tauri::async_runtime::block_on(async {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let local = root.join("empty");
+        let live = remote().await.expect("live R2 manifest");
+        assert_eq!(live.models.len(), 4);
+        assert!(portrait_models(root, &local).await.unwrap());
+        let st = model_status(root, &local);
+        let rows = st["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        for row in rows {
+            assert_eq!(row["status"], "cached", "model {row:?} not cached");
+        }
+        // Second call must be a cache hit without re-downloading.
+        assert!(!portrait_models(root, &local).await.unwrap());
     });
 }
 

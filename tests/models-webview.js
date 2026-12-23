@@ -16,21 +16,21 @@
     });
     $("hardware").click();
     const button=$("installModels");
-    await wait(()=>$("device").open && $("modelRows").querySelectorAll("[data-bytes]").length===2 && !button.disabled,"open");
+    await wait(()=>$("device").open && $("modelRows").querySelectorAll("[data-bytes]").length===4 && !button.disabled,"open");
     await emit($("modelRows").innerText);
     const cold= !button.hidden;
     if(cold) {
       if (!button.getClientRects().length) throw Error("button invisible");
       button.click();
       await wait(()=>!button.disabled,"download");
-      if (!button.hidden || seen.size!==2) throw Error("download incomplete: "+$("modelNote").textContent);
+      if (!button.hidden || seen.size!==4) throw Error("download incomplete: "+$("modelNote").textContent);
     }
     if(cold){
       const clear=$("modelRows").querySelector('[data-remove="face"]');
       clear.click(); clear.click();
       await wait(()=>!button.disabled && !button.hidden,"remove");
       const after=await window.__TAURI__.core.invoke("portrait_assets",{install:false});
-      if(after.rows[0].status!=="missing" || after.rows[1].status!=="cached")throw Error("scope");
+      if(after.rows[0].status!=="missing" || after.rows.slice(1).some(r=>r.status!=="cached"))throw Error("scope");
       seen.clear();
       button.click();
       await wait(()=>!button.disabled && button.hidden,"restore");

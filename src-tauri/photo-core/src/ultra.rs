@@ -1,13 +1,40 @@
 use crate::portrait::FaceRegion;
 use ort::{ep, session::Session, value::Tensor};
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path, sync::OnceLock};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub const FACE_HASH: &str = "34CD7E60AEFF28744C657DE7A3DC64E872D506741DE66987F3426F2B79F88017";
 pub const LANDMARK_HASH: &str = "8BBB907FAEBA5F2AC14C4ED4F9D64CD061C3EEA3C1EE12B19E1780FCF4451425";
+pub const MATTING_HASH: &str = "07C308CF0FC7E6E8B2065A12ED7FC07E1DE8FEBB7DC7839D7B7F15DD66584DF9";
+pub const PARSING_HASH: &str = "506B4C6E514A348980A49FD3F19D53CE3807DAC57FEDAC127E917165FAC0E928";
+
+#[derive(Debug, Clone)]
+pub struct PortraitMatte {
+    pub width: u32,
+    pub height: u32,
+    pub alpha: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FaceParseMap {
+    pub width: u32,
+    pub height: u32,
+    pub classes: Vec<u8>,
+    /// Normalized [x, y, w, h] crop region in source image coordinates.
+    pub crop: [f32; 4],
+}
+
 pub struct Detector {
+    dir: PathBuf,
+    env: ort::environment::Environment,
     session: Session,
     landmark: Option<Session>,
+    matting: Option<Session>,
+    parsing: Option<Session>,
     pub gpu: bool,
 }
 
@@ -28,6 +55,34 @@ fn weight(dir: &Path, name: &str, hash: &str) -> Result<Vec<u8>> {
     }
     verified(dir, name, hash)
 }
+fn has_model(dir: &Path, name: &str, hash: &str) -> bool {
+    dir.join(name).is_file()
+        || MODEL_CACHE
+            .get()
+            .is_some_and(|p| p.join(hash.to_ascii_lowercase()).is_file())
+}
+fn build_session(
+    env: &ort::environment::Environment,
+    gpu: bool,
+    profile_path: Option<PathBuf>,
+    bytes: &[u8],
+) -> Result<Session> {
+    let mut b = Session::builder(env)?
+        .with_log_level(ort::logging::LogLevel::Error)?
+        .with_memory_pattern(false)?
+        .with_parallel_execution(false)?;
+    if gpu {
+        b = b.with_execution_providers([ep::DirectML::default()
+            .with_device_id(0)
+            .build()
+            .error_on_failure()])?;
+    }
+    if let Some(p) = profile_path {
+        b = b.with_profiling(p)?;
+    }
+    Ok(b.commit_from_memory(bytes)?)
+}
+
 impl Detector {
     pub fn new(dir: &Path, gpu: bool, profile: bool) -> Result<Self> {
         static READY: OnceLock<std::result::Result<ort::environment::Environment, String>> =
@@ -36,37 +91,32 @@ impl Detector {
         let env = READY
             .get_or_init(|| init(dir).map_err(|e| e.to_string()))
             .as_ref()
-            .map_err(String::clone)?;
-        let mut b = Session::builder(env)?
-            .with_log_level(ort::logging::LogLevel::Error)?
-            .with_memory_pattern(false)?
-            .with_parallel_execution(false)?;
-        if gpu {
-            b = b.with_execution_providers([ep::DirectML::default()
-                .with_device_id(0)
-                .build()
-                .error_on_failure()])?;
-        }
-        if profile {
-            b = b.with_profiling(dir.join(if gpu { "gpu" } else { "cpu" }))?;
-        }
-        let session = b.commit_from_memory(&model)?;
-        let landmark = if dir.join("landmark.onnx").is_file()
-            || MODEL_CACHE
-                .get()
-                .is_some_and(|p| p.join(LANDMARK_HASH.to_ascii_lowercase()).is_file())
-        {
+            .map_err(String::clone)?
+            .clone();
+        let session = build_session(
+            &env,
+            gpu,
+            profile.then(|| dir.join(if gpu { "gpu" } else { "cpu" })),
+            &model,
+        )?;
+        let landmark = if has_model(dir, "landmark.onnx", LANDMARK_HASH) {
             let bytes = weight(dir, "landmark.onnx", LANDMARK_HASH)?;
-            if profile {
-                b = b.with_profiling(dir.join(if gpu { "points_gpu" } else { "points_cpu" }))?;
-            }
-            Some(b.commit_from_memory(&bytes)?)
+            Some(build_session(
+                &env,
+                gpu,
+                profile.then(|| dir.join(if gpu { "points_gpu" } else { "points_cpu" })),
+                &bytes,
+            )?)
         } else {
             None
         };
         Ok(Self {
+            dir: dir.to_path_buf(),
+            env,
             session,
             landmark,
+            matting: None,
+            parsing: None,
             gpu,
         })
     }
@@ -128,6 +178,130 @@ impl Detector {
             }
         }
         Ok(keep)
+    }
+
+    /// Run MODNet photographic portrait matting (512x512 alpha matte in 0..255).
+    /// Lazily initializes the DirectML/CPU session on first call.
+    pub fn matte(&mut self, data: &[u8], w: u32, h: u32) -> Result<PortraitMatte> {
+        if !(1..=2048).contains(&w)
+            || !(1..=2048).contains(&h)
+            || data.len() != w as usize * h as usize * 4
+        {
+            return Err("Invalid frame".into());
+        }
+        if self.matting.is_none() {
+            let bytes = weight(&self.dir, "matting.onnx", MATTING_HASH)?;
+            self.matting = Some(build_session(&self.env, self.gpu, None, &bytes)?);
+        }
+        let session = self.matting.as_mut().unwrap();
+        let im = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(w, h, data).ok_or("frame")?;
+        let r512 = image::imageops::resize(&im, 512, 512, image::imageops::FilterType::Triangle);
+        let mut input = vec![0f32; 3 * 512 * 512];
+        for (i, p) in r512.pixels().enumerate() {
+            for c in 0..3 {
+                input[c * 512 * 512 + i] = (p[c] as f32 / 127.5) - 1.0;
+            }
+        }
+        let out = session.run(ort::inputs![Tensor::from_array(([1, 3, 512, 512], input))?])?;
+        let (_, vals) = out[0].try_extract_tensor::<f32>()?;
+        if vals.len() != 512 * 512 {
+            return Err("Invalid matting output".into());
+        }
+        let alpha = vals
+            .iter()
+            .map(|&v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+            .collect();
+        Ok(PortraitMatte {
+            width: 512,
+            height: 512,
+            alpha,
+        })
+    }
+
+    /// Run BiSeNet 19-class semantic face parsing aligned to the primary face region.
+    /// Classes: 0=bg, 1=skin, 2=l_brow, 3=r_brow, 4=l_eye, 5=r_eye, 6=glasses,
+    /// 7=l_ear, 8=r_ear, 9=ear_r, 10=nose, 11=mouth/teeth, 12=u_lip, 13=l_lip,
+    /// 14=neck, 15=neck_l, 16=cloth, 17=hair, 18=hat.
+    pub fn parse_face(
+        &mut self,
+        data: &[u8],
+        w: u32,
+        h: u32,
+        face: Option<&FaceRegion>,
+    ) -> Result<FaceParseMap> {
+        if !(1..=2048).contains(&w)
+            || !(1..=2048).contains(&h)
+            || data.len() != w as usize * h as usize * 4
+        {
+            return Err("Invalid frame".into());
+        }
+        if self.parsing.is_none() {
+            let bytes = weight(&self.dir, "parsing.onnx", PARSING_HASH)?;
+            self.parsing = Some(build_session(&self.env, self.gpu, None, &bytes)?);
+        }
+        let session = self.parsing.as_mut().unwrap();
+
+        let (x0, y0, cw, ch) = if let Some(f) = face {
+            let fw = f.w * w as f32;
+            let fh = f.h * h as f32;
+            let cx = (f.x + f.w * 0.5) * w as f32;
+            let cy = (f.y + f.h * 0.55) * h as f32;
+            let side = fw.max(fh) * 2.25;
+            let sx0 = (cx - side * 0.5).clamp(0.0, (w - 1) as f32).floor() as u32;
+            let sy0 = (cy - side * 0.5).clamp(0.0, (h - 1) as f32).floor() as u32;
+            let scw = (side.round() as u32).max(16).min(w - sx0);
+            let sch = (side.round() as u32).max(16).min(h - sy0);
+            (sx0, sy0, scw, sch)
+        } else {
+            (0, 0, w, h)
+        };
+
+        let mut crop_buf = Vec::with_capacity(cw as usize * ch as usize * 4);
+        for row in y0..y0 + ch {
+            let start = (row as usize * w as usize + x0 as usize) * 4;
+            crop_buf.extend_from_slice(&data[start..start + cw as usize * 4]);
+        }
+        let cropped = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(cw, ch, crop_buf)
+            .ok_or("crop frame")?;
+        let r512 = image::imageops::resize(&cropped, 512, 512, image::imageops::FilterType::Triangle);
+        let mean = [0.485f32, 0.456, 0.406];
+        let std = [0.229f32, 0.224, 0.225];
+        let hw = 512 * 512;
+        let mut input = vec![0f32; 3 * hw];
+        for (i, p) in r512.pixels().enumerate() {
+            for c in 0..3 {
+                input[c * hw + i] = (p[c] as f32 / 255.0 - mean[c]) / std[c];
+            }
+        }
+        let out = session.run(ort::inputs![Tensor::from_array(([1, 3, 512, 512], input))?])?;
+        let (_, logits) = out[0].try_extract_tensor::<f32>()?;
+        if logits.len() != 19 * hw {
+            return Err("Invalid parsing output".into());
+        }
+        let mut classes = vec![0u8; hw];
+        for i in 0..hw {
+            let mut best_c = 0u8;
+            let mut best_v = f32::NEG_INFINITY;
+            for c in 0..19usize {
+                let v = logits[c * hw + i];
+                if v > best_v {
+                    best_v = v;
+                    best_c = c as u8;
+                }
+            }
+            classes[i] = best_c;
+        }
+        Ok(FaceParseMap {
+            width: 512,
+            height: 512,
+            classes,
+            crop: [
+                x0 as f32 / w as f32,
+                y0 as f32 / h as f32,
+                cw as f32 / w as f32,
+                ch as f32 / h as f32,
+            ],
+        })
     }
 }
 pub static RUNTIME_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
@@ -292,7 +466,6 @@ fn probe_lk_models() {
             continue;
         }
         let data = fs::read(&path).unwrap();
-        // Plain FlatBuffers must point to a root table inside the file.
         if let Some(prefix) = data.get(..4) {
             let header: [u8; 4] = prefix.try_into().unwrap();
             *headers.entry(header).or_insert(0usize) += 1;

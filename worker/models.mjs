@@ -1,6 +1,8 @@
 const models = new Map([
   ["34cd7e60aeff28744c657de7a3dc64e872d506741de66987f3426f2b79f88017", ["face",1270727]],
-  ["8bbb907faeba5f2ac14c4ed4f9d64cd061c3eea3c1ee12b19e1780fcf4451425", ["landmark",5775014]]
+  ["8bbb907faeba5f2ac14c4ed4f9d64cd061c3eea3c1ee12b19e1780fcf4451425", ["landmark",5775014]],
+  ["07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9", ["matting",25888640]],
+  ["506b4c6e514a348980a49fd3f19d53ce3807dac57fedac127e917165fac0e928", ["parsing",52588603]]
 ]);
 export default {
   async fetch(request, env) {
